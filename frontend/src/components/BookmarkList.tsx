@@ -1,5 +1,5 @@
-import { useState, useRef, useEffect } from 'react';
-import { Bookmark, BookmarkMedia, Tag, bookmarkApi } from '../services/api';
+import { useState, useRef, useEffect, type ReactNode } from 'react';
+import { Bookmark, BookmarkMedia, BookmarkReference, Tag, bookmarkApi } from '../services/api';
 
 interface BookmarkListProps {
   bookmarks: Bookmark[];
@@ -8,7 +8,7 @@ interface BookmarkListProps {
   onTagAdded?: (bookmarkId: string) => void;
   onTagRemoved?: (bookmarkId: string) => void;
   onBookmarkDeleted?: (bookmarkId: string) => void;
-  onMediaUpdated?: (bookmarkId: string, media: BookmarkMedia[]) => void;
+  onBookmarkUpdated?: (bookmarkId: string, patch: Partial<Bookmark>) => void;
   allTags?: Tag[];
 }
 
@@ -20,7 +20,7 @@ interface BookmarkItemProps {
   onTagAdded?: (bookmarkId: string) => void;
   onTagRemoved?: (bookmarkId: string) => void;
   onBookmarkDeleted?: (bookmarkId: string) => void;
-  onMediaUpdated?: (bookmarkId: string, media: BookmarkMedia[]) => void;
+  onBookmarkUpdated?: (bookmarkId: string, patch: Partial<Bookmark>) => void;
   allTags?: Tag[];
   getSourceBadgeColor: (source: string) => string;
   getTagStyle: (tag: Tag) => React.CSSProperties;
@@ -39,31 +39,173 @@ function mediaSummary(media: BookmarkMedia[]): string {
   return `${parts.join(', ')}${unsaved ? ' · not saved' : ''}`;
 }
 
+function renderInline(text: string): ReactNode[] {
+  return text.split(/(\*\*[^*]+\*\*)/g).map((part, index) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return <strong key={index}>{part.slice(2, -2)}</strong>;
+    }
+    return <span key={index}>{part}</span>;
+  });
+}
+
+function MarkdownReading({ text }: { text: string }) {
+  const blocks = text.split(/\n{2,}/).map((block) => block.trim()).filter(Boolean);
+  return (
+    <>
+      {blocks.map((block, index) => {
+        const heading = block.match(/^(#{1,3})\s+([\s\S]+)$/);
+        if (heading) {
+          return (
+            <p key={index} className="font-semibold text-gray-900">
+              {renderInline(heading[2].replace(/\n/g, ' '))}
+            </p>
+          );
+        }
+        return (
+          <p key={index} className="mt-2 whitespace-pre-wrap first:mt-0">
+            {renderInline(block)}
+          </p>
+        );
+      })}
+    </>
+  );
+}
+
+function MediaText({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const long = text.length > 280;
+  return (
+    <div>
+      <div className={`text-xs text-gray-700 ${open || !long ? '' : 'line-clamp-6'}`}>
+        <MarkdownReading text={text} />
+      </div>
+      {long && (
+        <button
+          type="button"
+          onClick={() => setOpen((current) => !current)}
+          className="mt-1 text-xs font-medium text-blue-600 hover:text-blue-800"
+        >
+          {open ? 'Show less' : 'Show reading'}
+        </button>
+      )}
+    </div>
+  );
+}
+
 function MediaPreview({ item }: { item: BookmarkMedia }) {
+  let visual: ReactNode;
   if (item.status !== 'stored' || !item.url) {
-    return (
+    visual = (
       <span className="text-xs text-gray-500">
         {item.kind} {item.status}
         {item.error ? `: ${item.error}` : ''}
       </span>
     );
+  } else {
+    const playAsVideo = item.kind === 'video' || item.mimeType?.startsWith('video/');
+    if (playAsVideo) {
+      const isGif = item.kind === 'gif';
+      visual = (
+        <video
+          src={item.url}
+          controls={!isGif}
+          autoPlay={isGif}
+          loop={isGif}
+          muted={isGif}
+          playsInline
+          className="max-h-64 max-w-full rounded-md bg-black"
+        />
+      );
+    } else {
+      visual = (
+        <img
+          src={item.url}
+          alt={item.text ? item.text.slice(0, 120) : ''}
+          className="max-h-64 max-w-full rounded-md"
+        />
+      );
+    }
   }
-  const playAsVideo = item.kind === 'video' || item.mimeType?.startsWith('video/');
-  if (playAsVideo) {
-    const isGif = item.kind === 'gif';
-    return (
-      <video
-        src={item.url}
-        controls={!isGif}
-        autoPlay={isGif}
-        loop={isGif}
-        muted={isGif}
-        playsInline
-        className="max-h-64 max-w-full rounded-md bg-black"
-      />
-    );
-  }
-  return <img src={item.url} alt="" className="max-h-64 max-w-full rounded-md" />;
+  return (
+    <div className="max-w-md space-y-1">
+      {visual}
+      {item.text && <MediaText text={item.text} />}
+    </div>
+  );
+}
+
+function ReferencedPost({
+  reference,
+  onMediaRead,
+}: {
+  reference: BookmarkReference;
+  onMediaRead?: (media: BookmarkMedia[]) => void;
+}) {
+  const post = reference.bookmark;
+  const [media, setMedia] = useState(post.media);
+  const [isReading, setIsReading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const needsRead = media.some((item) => item.kind === 'photo' && item.status === 'stored' && !item.text);
+
+  useEffect(() => {
+    setMedia(post.media);
+  }, [post.media]);
+
+  const handleRead = async () => {
+    setIsReading(true);
+    setError(null);
+    try {
+      const result = await bookmarkApi.readBookmarkImages(post.id);
+      setMedia(result.media);
+      onMediaRead?.(result.media);
+      if (result.read === 0 && result.failed > 0) setError('Could not read the images.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to read images');
+    } finally {
+      setIsReading(false);
+    }
+  };
+
+  return (
+    <div className="mt-3 border-l-2 border-gray-200 pl-3">
+      <p className="text-xs font-medium text-gray-500">
+        {reference.kind === 'quote' ? 'Quoted post' : 'Linked post'}
+        {post.author ? ` · @${post.author}` : ''}
+      </p>
+      {post.unavailable && <p className="mt-1 text-sm text-gray-500">This post is no longer available.</p>}
+      {post.content && (
+        <p className="mt-1 line-clamp-4 whitespace-pre-wrap text-sm text-gray-700">{post.content}</p>
+      )}
+      {post.url && (
+        <a
+          href={post.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="mt-1 block break-all text-xs text-blue-600 hover:text-blue-800"
+        >
+          {post.url}
+        </a>
+      )}
+      {media.length > 0 && (
+        <div className="mt-2 flex flex-wrap items-start gap-2">
+          {media.map((item) => (
+            <MediaPreview key={item.id} item={item} />
+          ))}
+        </div>
+      )}
+      {needsRead && (
+        <button
+          type="button"
+          onClick={() => void handleRead()}
+          disabled={isReading}
+          className="mt-2 text-sm font-medium text-indigo-700 hover:text-indigo-900 disabled:opacity-50"
+        >
+          {isReading ? 'Reading images...' : 'Read images'}
+        </button>
+      )}
+      {error && <p className="mt-1 text-xs text-red-600">{error}</p>}
+    </div>
+  );
 }
 
 function BookmarkItem({
@@ -74,7 +216,7 @@ function BookmarkItem({
   onTagAdded,
   onTagRemoved,
   onBookmarkDeleted,
-  onMediaUpdated,
+  onBookmarkUpdated,
   allTags = [],
   getSourceBadgeColor,
   getTagStyle,
@@ -89,6 +231,7 @@ function BookmarkItem({
   const [isDeleting, setIsDeleting] = useState(false);
   const [media, setMedia] = useState<BookmarkMedia[]>(bookmark.media ?? []);
   const [isFetchingMedia, setIsFetchingMedia] = useState(false);
+  const [isReadingImages, setIsReadingImages] = useState(false);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [tagFilterQuery, setTagFilterQuery] = useState('');
   const [selectedTagIndex, setSelectedTagIndex] = useState(0);
@@ -269,7 +412,13 @@ function BookmarkItem({
     try {
       const updated = await bookmarkApi.fetchBookmarkMedia(bookmark.id);
       setMedia(updated.media);
-      onMediaUpdated?.(bookmark.id, updated.media);
+      onBookmarkUpdated?.(bookmark.id, {
+        media: updated.media,
+        references: updated.references,
+        content: updated.content,
+        mediaResolvedAt: new Date().toISOString(),
+        referencesResolvedAt: new Date().toISOString(),
+      });
     } catch (err) {
       setMediaError(err instanceof Error ? err.message : 'Failed to fetch media');
     } finally {
@@ -277,7 +426,23 @@ function BookmarkItem({
     }
   };
 
+  const handleReadImages = async () => {
+    setIsReadingImages(true);
+    setMediaError(null);
+    try {
+      const result = await bookmarkApi.readBookmarkImages(bookmark.id);
+      setMedia(result.media);
+      onBookmarkUpdated?.(bookmark.id, { media: result.media });
+      if (result.read === 0 && result.failed > 0) setMediaError('Could not read the images.');
+    } catch (err) {
+      setMediaError(err instanceof Error ? err.message : 'Failed to read images');
+    } finally {
+      setIsReadingImages(false);
+    }
+  };
+
   const needsMediaFetch = bookmark.source === 'x' && (media.length === 0 || media.some((item) => item.status !== 'stored'));
+  const needsImageRead = media.some((item) => item.kind === 'photo' && item.status === 'stored' && !item.text);
 
   const displayDate = bookmark.sourceCreatedAt || bookmark.createdAt;
   const displayDateLabel = bookmark.sourceCreatedAt ? 'Posted' : 'Added';
@@ -370,7 +535,27 @@ function BookmarkItem({
         </div>
       )}
 
-      {(media.length > 0 || needsMediaFetch) && (
+      {(bookmark.references?.length ?? 0) > 0 && (
+        <div>
+          {bookmark.references?.map((reference) => (
+            <ReferencedPost
+              key={reference.bookmark.id}
+              reference={reference}
+              onMediaRead={(nextMedia) => {
+                onBookmarkUpdated?.(bookmark.id, {
+                  references: (bookmark.references ?? []).map((item) =>
+                    item.bookmark.id === reference.bookmark.id
+                      ? { ...item, bookmark: { ...item.bookmark, media: nextMedia } }
+                      : item
+                  ),
+                });
+              }}
+            />
+          ))}
+        </div>
+      )}
+
+      {(media.length > 0 || needsMediaFetch || needsImageRead) && (
         <div className="mt-3 space-y-2">
           {media.length > 0 && (
             <div className="flex flex-wrap gap-2 items-start">
@@ -379,15 +564,29 @@ function BookmarkItem({
               ))}
             </div>
           )}
-          {needsMediaFetch && (
-            <button
-              type="button"
-              onClick={handleFetchMedia}
-              disabled={isFetchingMedia}
-              className="text-sm font-medium text-emerald-700 hover:text-emerald-900 disabled:opacity-50"
-            >
-              {isFetchingMedia ? 'Fetching media...' : 'Fetch media'}
-            </button>
+          {(needsMediaFetch || needsImageRead) && (
+            <div className="flex flex-wrap gap-3">
+              {needsMediaFetch && (
+                <button
+                  type="button"
+                  onClick={handleFetchMedia}
+                  disabled={isFetchingMedia}
+                  className="text-sm font-medium text-emerald-700 hover:text-emerald-900 disabled:opacity-50"
+                >
+                  {isFetchingMedia ? 'Fetching media...' : 'Fetch media'}
+                </button>
+              )}
+              {needsImageRead && (
+                <button
+                  type="button"
+                  onClick={() => void handleReadImages()}
+                  disabled={isReadingImages}
+                  className="text-sm font-medium text-indigo-700 hover:text-indigo-900 disabled:opacity-50"
+                >
+                  {isReadingImages ? 'Reading images...' : 'Read images'}
+                </button>
+              )}
+            </div>
           )}
           {mediaError && <p className="text-xs text-red-600">{mediaError}</p>}
         </div>
@@ -549,7 +748,7 @@ function BookmarkItem({
   );
 }
 
-export default function BookmarkList({ bookmarks, isLoading, onTagClick, onTagAdded, onTagRemoved, onBookmarkDeleted, onMediaUpdated, allTags }: BookmarkListProps) {
+export default function BookmarkList({ bookmarks, isLoading, onTagClick, onTagAdded, onTagRemoved, onBookmarkDeleted, onBookmarkUpdated, allTags }: BookmarkListProps) {
   const [expandedBookmarks, setExpandedBookmarks] = useState<Set<string>>(new Set());
 
   const toggleExpand = (bookmarkId: string) => {
@@ -656,7 +855,7 @@ export default function BookmarkList({ bookmarks, isLoading, onTagClick, onTagAd
           onTagAdded={onTagAdded}
           onTagRemoved={onTagRemoved}
           onBookmarkDeleted={onBookmarkDeleted}
-          onMediaUpdated={onMediaUpdated}
+          onBookmarkUpdated={onBookmarkUpdated}
           allTags={allTags}
           getSourceBadgeColor={getSourceBadgeColor}
           getTagStyle={getTagStyle}

@@ -7,12 +7,14 @@ interface BookmarkItemProps {
   index: number;
   isDuplicate: boolean;
   isChanged: boolean;
+  needsMedia: boolean;
+  needsReferences: boolean;
   changeDetail?: { fields: string[]; existingContent?: string | null; existingAuthor?: string | null; newContent?: string | null; newAuthor?: string | null };
   isExpanded: boolean;
   onToggleExpand: () => void;
 }
 
-function BookmarkItem({ bookmark, isDuplicate, isChanged, changeDetail, isExpanded, onToggleExpand }: BookmarkItemProps) {
+function BookmarkItem({ bookmark, isDuplicate, isChanged, needsMedia, needsReferences, changeDetail, isExpanded, onToggleExpand }: BookmarkItemProps) {
   const contentRef = useRef<HTMLDivElement>(null);
   const [showExpandButton, setShowExpandButton] = useState(false);
   const hasContentChanges = isChanged && changeDetail?.fields.includes('content');
@@ -107,9 +109,14 @@ function BookmarkItem({ bookmark, isDuplicate, isChanged, changeDetail, isExpand
                 {mediaLabel(bookmark.media)}
               </span>
             )}
-            {isDuplicate && (bookmark.media?.length ?? 0) > 0 && (
+            {isDuplicate && needsMedia && (
               <span className="px-2 py-1 bg-emerald-100 text-emerald-800 text-xs font-semibold rounded-sm">
                 Media to save
+              </span>
+            )}
+            {needsReferences && (
+              <span className="px-2 py-1 bg-slate-100 text-slate-700 text-xs font-semibold rounded-sm">
+                {bookmark.references?.length} linked post{(bookmark.references?.length ?? 0) === 1 ? '' : 's'}
               </span>
             )}
           </div>
@@ -186,6 +193,7 @@ function BookmarkItem({ bookmark, isDuplicate, isChanged, changeDetail, isExpand
                   <li key={field}>
                     {field === 'content' && 'Content has been updated'}
                     {field === 'author' && 'Author has been updated'}
+                    {field === 'library' && 'This post was only linked from another bookmark'}
                   </li>
                 ))}
               </ul>
@@ -203,6 +211,11 @@ interface SaveMedia {
   posterUrl?: string | null;
 }
 
+interface SaveReference {
+  kind: 'quote' | 'link';
+  url: string;
+}
+
 interface SaveBookmark {
   platform: string;
   url: string;
@@ -210,6 +223,7 @@ interface SaveBookmark {
   text?: string;
   timestamp?: string;
   media?: SaveMedia[];
+  references?: SaveReference[];
 }
 
 function mediaLabel(media: SaveMedia[] | undefined): string | null {
@@ -239,6 +253,8 @@ export default function Save() {
   const [bookmarks, setBookmarks] = useState<SaveBookmark[]>([]);
   const [duplicateIndices, setDuplicateIndices] = useState<Set<number>>(new Set());
   const [changedIndices, setChangedIndices] = useState<Set<number>>(new Set());
+  const [mediaIndices, setMediaIndices] = useState<Set<number>>(new Set());
+  const [referenceIndices, setReferenceIndices] = useState<Set<number>>(new Set());
   const [changeDetails, setChangeDetails] = useState<Record<number, { fields: string[]; existingContent?: string | null; existingAuthor?: string | null; newContent?: string | null; newAuthor?: string | null }>>({});
   const [expandedBookmarks, setExpandedBookmarks] = useState<Set<number>>(new Set());
   const [isCheckingDuplicates, setIsCheckingDuplicates] = useState(false);
@@ -256,6 +272,8 @@ export default function Save() {
       const result = await bookmarkApi.checkDuplicates(bookmarksToCheck);
       setDuplicateIndices(new Set(result.duplicateIndices));
       setChangedIndices(new Set(result.changedIndices));
+      setMediaIndices(new Set(result.mediaIndices));
+      setReferenceIndices(new Set(result.referenceIndices));
       setChangeDetails(result.changeDetails || {});
 
       if (result.duplicateIndices.length > 0 || result.changedIndices.length > 0) {
@@ -329,10 +347,13 @@ export default function Save() {
   }, []);
 
   const handleSaveAll = async () => {
-    // Save new and changed bookmarks. Unchanged bookmarks are still saved when they carry media,
-    // so a re-sync can attach files without rewriting the caption.
+    // Save new and changed bookmarks. A duplicate is saved again only when it has media
+    // or a linked post that is not already stored.
     const bookmarksToSave = bookmarks
-      .filter((bookmark, index) => !duplicateIndices.has(index) || (bookmark.media?.length ?? 0) > 0)
+      .filter(
+        (_bookmark, index) =>
+          !duplicateIndices.has(index) || mediaIndices.has(index) || referenceIndices.has(index)
+      )
       .map((bookmark) => ({
         ...bookmark,
         author: normalizeAuthor(bookmark.author),
@@ -374,8 +395,9 @@ export default function Save() {
   const newBookmarksCount = bookmarks.length - duplicateIndices.size - changedIndices.size;
   const changedBookmarksCount = changedIndices.size;
   const duplicateBookmarksCount = duplicateIndices.size;
-  const mediaOnlyCount = bookmarks.filter((bookmark, index) => duplicateIndices.has(index) && (bookmark.media?.length ?? 0) > 0).length;
-  const bookmarksToSaveCount = newBookmarksCount + changedBookmarksCount + mediaOnlyCount;
+  const mediaOnlyCount = mediaIndices.size;
+  const referenceOnlyCount = [...referenceIndices].filter((index) => !mediaIndices.has(index)).length;
+  const bookmarksToSaveCount = newBookmarksCount + changedBookmarksCount + mediaOnlyCount + referenceOnlyCount;
   const saveLabel = () => {
     if (isSaving) return 'Saving...';
     if (bookmarksToSaveCount === 0) return 'No Bookmarks to Save';
@@ -383,6 +405,7 @@ export default function Save() {
     if (newBookmarksCount > 0) parts.push(`${newBookmarksCount} New`);
     if (changedBookmarksCount > 0) parts.push(`${changedBookmarksCount} Updated`);
     if (mediaOnlyCount > 0) parts.push(`${mediaOnlyCount} Media`);
+    if (referenceOnlyCount > 0) parts.push(`${referenceOnlyCount} Linked`);
     return `Save ${parts.join(' + ')}`;
   };
 
@@ -437,6 +460,11 @@ export default function Save() {
                     <span className="font-semibold">{mediaOnlyCount}</span> with media
                   </span>
                 )}
+                {referenceOnlyCount > 0 && (
+                  <span className="text-slate-600">
+                    <span className="font-semibold">{referenceOnlyCount}</span> with linked posts
+                  </span>
+                )}
               </div>
             </div>
             {bookmarks.length > 0 && (
@@ -470,7 +498,8 @@ export default function Save() {
     text: "...",
     author: "@username",
     timestamp: "2025-01-01T00:00:00.000Z",
-    media: [{ kind: "photo", remoteUrl: "https://pbs.twimg.com/media/....jpg?name=orig" }]
+    media: [{ kind: "photo", remoteUrl: "https://pbs.twimg.com/media/....jpg?name=orig" }],
+    references: [{ kind: "quote", url: "https://x.com/someone/status/123" }]
   }]
 }, "*");`}
                 </pre>
@@ -489,6 +518,8 @@ export default function Save() {
               {bookmarks.map((bookmark, index) => {
                 const isDuplicate = duplicateIndices.has(index);
                 const isChanged = changedIndices.has(index);
+                const needsMedia = mediaIndices.has(index);
+                const needsReferences = referenceIndices.has(index);
                 const isExpanded = expandedBookmarks.has(index);
                 const changeDetail = changeDetails[index];
 
@@ -511,6 +542,8 @@ export default function Save() {
                     index={index}
                     isDuplicate={isDuplicate}
                     isChanged={isChanged}
+                    needsMedia={needsMedia}
+                    needsReferences={needsReferences}
                     changeDetail={changeDetail}
                     isExpanded={isExpanded}
                     onToggleExpand={toggleExpand}

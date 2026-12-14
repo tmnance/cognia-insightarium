@@ -14,11 +14,15 @@ import {
   fetchBookmarkMedia,
   fetchMissingXMedia,
   getStoredMediaFile,
+  incomingMediaNeedsSave,
+  incomingReferencesNeedSave,
+  linkIncomingReferences,
   MediaRequestError,
   upsertBookmarkMedia,
 } from '../services/bookmarkMediaService';
-import { serializeBookmarkMedia } from '../serializers/bookmarkMediaSerializer';
-import { bookmarkMediaListSchema } from '../validators/schemas';
+import { readBookmarkImages } from '../services/mediaReadingService';
+import { serializeBookmarkMedia, serializeBookmarkReference } from '../serializers/bookmarkMediaSerializer';
+import { bookmarkMediaListSchema, bookmarkReferenceListSchema } from '../validators/schemas';
 
 const router = express.Router();
 
@@ -150,6 +154,8 @@ router.post('/check-duplicates', async (req: Request, res: Response) => {
 
     const duplicateIndices: number[] = [];
     const changedIndices: number[] = [];
+    const mediaIndices: number[] = [];
+    const referenceIndices: number[] = [];
     const changeDetails: Record<number, {
       fields: string[];
       existingContent?: string | null;
@@ -174,15 +180,19 @@ router.post('/check-duplicates', async (req: Request, res: Response) => {
         const newContent = item.text || null;
         const newAuthor = normalizeAuthor(item.author);
 
-        const contentChanged = newContent !== null && existing.content !== newContent;
+        const contentChanged =
+          comparableContent(newContent) !== null &&
+          comparableContent(newContent) !== comparableContent(existing.content);
         // Ignore author changes when new author is [deleted] (preserve existing author)
         const authorChanged = newAuthor !== null && existing.author !== newAuthor && !isDeletedAuthor(newAuthor);
+        const promoted = existing.savedDirectly === false;
 
-        if (contentChanged || authorChanged) {
+        if (contentChanged || authorChanged || promoted) {
           changedIndices.push(i);
           const changedFields: string[] = [];
           if (contentChanged) changedFields.push('content');
           if (authorChanged) changedFields.push('author');
+          if (promoted) changedFields.push('library');
           changeDetails[i] = {
             fields: changedFields,
             existingContent: existing.content || null,
@@ -192,6 +202,10 @@ router.post('/check-duplicates', async (req: Request, res: Response) => {
           };
         } else {
           duplicateIndices.push(i);
+          if (await mediaStillNeeded(existing.id, item.media)) mediaIndices.push(i);
+          if (await referencesStillNeeded(existing.id, existing.externalId, item.references)) {
+            referenceIndices.push(i);
+          }
         }
       }
     }
@@ -203,6 +217,8 @@ router.post('/check-duplicates', async (req: Request, res: Response) => {
       changeDetails,
       duplicateCount: duplicateIndices.length,
       changedCount: changedIndices.length,
+      mediaIndices,
+      referenceIndices,
     });
   } catch (error) {
     logger.error('Error checking for duplicates and changes', error);
@@ -255,14 +271,19 @@ router.post('/bulk', async (req: Request, res: Response) => {
 
         let bookmark;
         if (existing) {
-          // Update existing bookmark
+          const incomingText = typeof item.text === 'string' && item.text.trim() ? item.text : null;
           bookmark = await updateBookmark(existing.id, {
-            content: item.text || null,
+            content: incomingText ?? (existing.content ? undefined : null),
             sourceCreatedAt: sourceCreatedAt || undefined,
             author: author ?? undefined,
           });
+          if (!existing.savedDirectly) {
+            bookmark = await prisma.bookmark.update({
+              where: { id: bookmark.id },
+              data: { savedDirectly: true },
+            });
+          }
         } else {
-          // Create new bookmark
           bookmark = await createBookmarkIfNotExists({
             source,
             externalId,
@@ -277,6 +298,10 @@ router.post('/bulk', async (req: Request, res: Response) => {
           const incoming = readIncomingMedia(item.media);
           if (incoming.length > 0) {
             await upsertBookmarkMedia(bookmark.id, incoming);
+          }
+          const references = readIncomingReferences(item.references);
+          if (references.length > 0) {
+            await linkIncomingReferences(bookmark.id, bookmark.externalId, references);
           }
         }
 
@@ -306,10 +331,37 @@ router.post('/bulk', async (req: Request, res: Response) => {
   }
 });
 
+function comparableContent(text: string | null): string | null {
+  if (!text) return null;
+  const normalized = text.replace(/\r\n/g, '\n').replace(/[ \t]+\n/g, '\n').replace(/[ \t]{2,}/g, ' ').trim();
+  return normalized || null;
+}
+
+async function mediaStillNeeded(bookmarkId: string, media: unknown): Promise<boolean> {
+  if (media == null) return false;
+  const parsed = bookmarkMediaListSchema.safeParse(media);
+  if (!parsed.success) return true;
+  return incomingMediaNeedsSave(bookmarkId, parsed.data);
+}
+
+async function referencesStillNeeded(bookmarkId: string, ownExternalId: string | null, references: unknown): Promise<boolean> {
+  if (references == null) return false;
+  const parsed = bookmarkReferenceListSchema.safeParse(references);
+  if (!parsed.success) return true;
+  return incomingReferencesNeedSave(bookmarkId, ownExternalId, parsed.data);
+}
+
 function readIncomingMedia(media: unknown) {
   if (media == null) return [];
   const parsed = bookmarkMediaListSchema.safeParse(media);
   if (!parsed.success) throw new Error('Invalid media payload');
+  return parsed.data;
+}
+
+function readIncomingReferences(references: unknown) {
+  if (references == null) return [];
+  const parsed = bookmarkReferenceListSchema.safeParse(references);
+  if (!parsed.success) throw new Error('Invalid references payload');
   return parsed.data;
 }
 
@@ -347,9 +399,24 @@ router.post('/:id/media/fetch', async (req: Request, res: Response) => {
       downloaded: result.downloaded,
       failed: result.failed,
       unavailable: result.unavailable,
+      references: result.references,
+      content: result.content,
     });
   } catch (error) {
     return sendMediaError(res, error, 'Failed to fetch media');
+  }
+});
+
+/**
+ * POST /api/bookmarks/:id/media/read
+ * Read stored images into Markdown. Skips images that already have text.
+ */
+router.post('/:id/media/read', async (req: Request, res: Response) => {
+  try {
+    const result = await readBookmarkImages(req.params.id);
+    return res.json({ success: true, media: result.media, read: result.read, failed: result.failed });
+  } catch (error) {
+    return sendMediaError(res, error, 'Failed to read images');
   }
 });
 
@@ -380,8 +447,14 @@ router.get('/', async (req: Request, res: Response) => {
   try {
     const { source, tags } = req.query;
 
-    const where: { source?: string; tags?: { some: { tag: { slug: { in: string[] } } } }; deletedAt?: null } = {
-      deletedAt: null, // Only show non-deleted bookmarks
+    const where: {
+      source?: string;
+      savedDirectly: true;
+      tags?: { some: { tag: { slug: { in: string[] } } } };
+      deletedAt?: null;
+    } = {
+      deletedAt: null,
+      savedDirectly: true,
     };
 
     if (source) {
@@ -413,6 +486,15 @@ router.get('/', async (req: Request, res: Response) => {
         media: {
           orderBy: { position: 'asc' },
         },
+        referencesFrom: {
+          where: { toBookmark: { deletedAt: null } },
+          orderBy: { createdAt: 'asc' },
+          include: {
+            toBookmark: {
+              include: { media: { orderBy: { position: 'asc' } } },
+            },
+          },
+        },
       },
       orderBy: {
         createdAt: 'desc',
@@ -420,14 +502,20 @@ router.get('/', async (req: Request, res: Response) => {
     });
 
     // Transform to include tags in a simpler format
-    const bookmarksWithTags = bookmarks.map(bookmark => ({
-      ...bookmark,
-      tags: bookmark.tags.map(bt => ({
-        ...bt.tag,
-        autoTagged: bt.autoTagged,
-      })),
-      media: bookmark.media.map(serializeBookmarkMedia),
-    }));
+    const bookmarksWithTags = bookmarks.map(bookmark => {
+      const { referencesFrom, ...rest } = bookmark;
+      return {
+        ...rest,
+        tags: bookmark.tags.map(bt => ({
+          ...bt.tag,
+          autoTagged: bt.autoTagged,
+        })),
+        media: bookmark.media.map(serializeBookmarkMedia),
+        references: referencesFrom
+          .map(ref => serializeBookmarkReference(ref.kind, ref.toBookmark))
+          .sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'quote' ? -1 : 1)),
+      };
+    });
 
     return res.json({
       success: true,

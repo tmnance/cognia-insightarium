@@ -9,9 +9,13 @@ import axios from 'axios';
 import { config } from '../config/env';
 import { logger } from '../utils/logger';
 
+export type ChatContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } };
+
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant';
-  content: string;
+  content: string | ChatContentPart[];
 }
 
 export interface ChatCompletionOptions {
@@ -38,6 +42,21 @@ export function isLLMConfigured(): boolean {
 /**
  * Send a chat completion request to the configured LLM
  */
+function completionText(content: unknown): string {
+  if (typeof content === 'string') return content.trim();
+  if (!Array.isArray(content)) return '';
+  return content
+    .map((part) => {
+      if (typeof part === 'string') return part;
+      if (part && typeof part === 'object' && 'text' in part && typeof (part as { text?: unknown }).text === 'string') {
+        return (part as { text: string }).text;
+      }
+      return '';
+    })
+    .join('')
+    .trim();
+}
+
 export async function chatCompletion(
   messages: ChatMessage[],
   options?: ChatCompletionOptions
@@ -80,13 +99,14 @@ export async function chatCompletion(
     });
 
     const content = response.data?.choices?.[0]?.message?.content;
-    if (content == null) {
+    const text = completionText(content);
+    if (!text) {
       throw new Error(
         `Unexpected LLM response format: ${JSON.stringify(response.data).slice(0, 200)}`
       );
     }
 
-    return String(content).trim();
+    return text;
   } catch (error) {
     if (axios.isAxiosError(error)) {
       const status = error.response?.status;

@@ -1,4 +1,4 @@
-import { BookmarkMedia } from '@prisma/client';
+import { Bookmark, BookmarkMedia } from '@prisma/client';
 
 export type SerializedBookmarkMedia = {
   id: string;
@@ -12,6 +12,23 @@ export type SerializedBookmarkMedia = {
   durationMs: number | null;
   error: string | null;
   url: string | null;
+  text: string | null;
+  textSource: 'vision' | 'subtitles' | null;
+};
+
+export type SerializedReference = {
+  kind: 'quote' | 'link';
+  bookmark: {
+    id: string;
+    source: string;
+    externalId: string | null;
+    url: string | null;
+    content: string | null;
+    author: string | null;
+    mediaResolvedAt: string | null;
+    unavailable: boolean;
+    media: SerializedBookmarkMedia[];
+  };
 };
 
 function mediaKind(kind: string): SerializedBookmarkMedia['kind'] {
@@ -22,6 +39,11 @@ function mediaKind(kind: string): SerializedBookmarkMedia['kind'] {
 function mediaStatus(status: string): SerializedBookmarkMedia['status'] {
   if (status === 'stored' || status === 'failed') return status;
   return 'pending';
+}
+
+function textSource(source: string | null): SerializedBookmarkMedia['textSource'] {
+  if (source === 'vision' || source === 'subtitles') return source;
+  return null;
 }
 
 export function serializeBookmarkMedia(media: BookmarkMedia): SerializedBookmarkMedia {
@@ -38,5 +60,29 @@ export function serializeBookmarkMedia(media: BookmarkMedia): SerializedBookmark
     durationMs: media.durationMs,
     error: media.error,
     url: status === 'stored' ? `/api/bookmarks/${media.bookmarkId}/media/${media.id}/file` : null,
+    text: media.text,
+    textSource: textSource(media.textSource),
+  };
+}
+
+export function serializeBookmarkReference(
+  kind: string,
+  bookmark: Bookmark & { media: BookmarkMedia[] }
+): SerializedReference {
+  const media = [...bookmark.media].sort((a, b) => a.position - b.position).map(serializeBookmarkMedia);
+  const stored = media.some((item) => item.status === 'stored');
+  return {
+    kind: kind === 'quote' ? 'quote' : 'link',
+    bookmark: {
+      id: bookmark.id,
+      source: bookmark.source,
+      externalId: bookmark.externalId,
+      url: bookmark.url,
+      content: bookmark.content,
+      author: bookmark.author,
+      mediaResolvedAt: bookmark.mediaResolvedAt?.toISOString() ?? null,
+      unavailable: !bookmark.content && !stored && bookmark.mediaResolvedAt != null,
+      media,
+    },
   };
 }

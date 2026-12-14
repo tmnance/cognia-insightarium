@@ -40,4 +40,11 @@ export const bookmarkMediaInputSchema = z.object({
 
 export const bookmarkMediaListSchema = z.array(bookmarkMediaInputSchema).max(20);
 
+export const bookmarkReferenceInputSchema = z.object({
+  kind: z.enum(['quote', 'link']),
+  url: z.string().url(),
+});
+
+export const bookmarkReferenceListSchema = z.array(bookmarkReferenceInputSchema).max(8);
+
 export type BookmarkMediaInput = z.infer<typeof bookmarkMediaInputSchema>;

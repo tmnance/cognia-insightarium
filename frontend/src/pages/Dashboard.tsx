@@ -1,6 +1,6 @@
 import { useEffect, useState, useMemo, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Bookmark, BookmarkMedia, Tag, bookmarkApi, configApi, SavedBookmarkUrl } from '../services/api';
+import { Bookmark, Tag, bookmarkApi, configApi, SavedBookmarkUrl } from '../services/api';
 import BookmarkList from '../components/BookmarkList';
 import AddBookmarkForm from '../components/AddBookmarkForm';
 
@@ -158,15 +158,16 @@ export default function Dashboard() {
     }
   };
 
-  const handleMediaUpdated = (bookmarkId: string, media: BookmarkMedia[]) => {
+  const handleBookmarkUpdated = (bookmarkId: string, patch: Partial<Bookmark>) => {
     setAllBookmarks((prev) =>
-      prev.map((bookmark) => (bookmark.id === bookmarkId ? { ...bookmark, media } : bookmark))
+      prev.map((bookmark) => (bookmark.id === bookmarkId ? { ...bookmark, ...patch } : bookmark))
     );
   };
 
   const handleFetchMissingMedia = async () => {
     const pending = allBookmarks.filter((bookmark) => {
       if (bookmark.source !== 'x') return false;
+      if (!bookmark.referencesResolvedAt) return true;
       const media = bookmark.media ?? [];
       if (media.some((item) => item.status !== 'stored')) return true;
       return media.length === 0 && !bookmark.mediaResolvedAt;
@@ -202,7 +203,14 @@ export default function Dashboard() {
           setAllBookmarks((prev) =>
             prev.map((item) =>
               item.id === bookmark.id
-                ? { ...item, media: result.media, mediaResolvedAt: new Date().toISOString() }
+                ? {
+                    ...item,
+                    media: result.media,
+                    references: result.references,
+                    content: result.content,
+                    mediaResolvedAt: new Date().toISOString(),
+                    referencesResolvedAt: new Date().toISOString(),
+                  }
                 : item
             )
           );
@@ -386,7 +394,15 @@ export default function Dashboard() {
             tag.name.toLowerCase().includes(query) ||
             tag.description?.toLowerCase().includes(query)
         );
-        return contentMatch || urlMatch || authorMatch || tagMatch;
+        const mediaMatch = bookmark.media?.some((item) => item.text?.toLowerCase().includes(query));
+        const referenceMatch = bookmark.references?.some(
+          (reference) =>
+            reference.bookmark.content?.toLowerCase().includes(query) ||
+            reference.bookmark.author?.toLowerCase().includes(query) ||
+            reference.bookmark.url?.toLowerCase().includes(query) ||
+            reference.bookmark.media.some((item) => item.text?.toLowerCase().includes(query))
+        );
+        return contentMatch || urlMatch || authorMatch || tagMatch || mediaMatch || referenceMatch;
       });
     }
 
@@ -825,7 +841,7 @@ export default function Dashboard() {
           onTagAdded={handleTagAdded}
           onTagRemoved={handleTagRemoved}
           onBookmarkDeleted={handleBookmarkDeleted}
-          onMediaUpdated={handleMediaUpdated}
+          onBookmarkUpdated={handleBookmarkUpdated}
           allTags={tags}
         />
 

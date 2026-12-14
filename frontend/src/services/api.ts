@@ -29,6 +29,23 @@ export interface BookmarkMedia {
   durationMs: number | null;
   error: string | null;
   url: string | null;
+  text: string | null;
+  textSource: 'vision' | 'subtitles' | null;
+}
+
+export interface BookmarkReference {
+  kind: 'quote' | 'link';
+  bookmark: {
+    id: string;
+    source: string;
+    externalId?: string | null;
+    url?: string | null;
+    content?: string | null;
+    author?: string | null;
+    mediaResolvedAt?: string | null;
+    unavailable: boolean;
+    media: BookmarkMedia[];
+  };
 }
 
 export interface Bookmark {
@@ -44,8 +61,10 @@ export interface Bookmark {
   firstIngestedAt?: string | null;
   lastIngestedAt?: string | null;
   mediaResolvedAt?: string | null;
+  referencesResolvedAt?: string | null;
   tags?: Tag[];
   media?: BookmarkMedia[];
+  references?: BookmarkReference[];
 }
 
 export interface ApiResponse<T> {
@@ -108,13 +127,22 @@ export const bookmarkApi = {
 
   fetchBookmarkMedia: async (
     bookmarkId: string
-  ): Promise<{ media: BookmarkMedia[]; downloaded: number; failed: number; unavailable: 'not_found' | 'private' | null }> => {
+  ): Promise<{
+    media: BookmarkMedia[];
+    downloaded: number;
+    failed: number;
+    unavailable: 'not_found' | 'private' | null;
+    references: BookmarkReference[];
+    content: string | null;
+  }> => {
     const response = await api.post<{
       success: boolean;
       media?: BookmarkMedia[];
       downloaded?: number;
       failed?: number;
       unavailable?: 'not_found' | 'private' | null;
+      references?: BookmarkReference[];
+      content?: string | null;
       error?: string;
     }>(`/bookmarks/${bookmarkId}/media/fetch`);
     if (!response.data.success || !response.data.media) {
@@ -125,6 +153,28 @@ export const bookmarkApi = {
       downloaded: response.data.downloaded ?? 0,
       failed: response.data.failed ?? 0,
       unavailable: response.data.unavailable ?? null,
+      references: response.data.references ?? [],
+      content: response.data.content ?? null,
+    };
+  },
+
+  readBookmarkImages: async (
+    bookmarkId: string
+  ): Promise<{ media: BookmarkMedia[]; read: number; failed: number }> => {
+    const response = await api.post<{
+      success: boolean;
+      media?: BookmarkMedia[];
+      read?: number;
+      failed?: number;
+      error?: string;
+    }>(`/bookmarks/${bookmarkId}/media/read`);
+    if (!response.data.success || !response.data.media) {
+      throw new Error(response.data.error || 'Failed to read images');
+    }
+    return {
+      media: response.data.media,
+      read: response.data.read ?? 0,
+      failed: response.data.failed ?? 0,
     };
   },
 
@@ -175,22 +225,39 @@ export const bookmarkApi = {
   },
 
   // Check for duplicates and changes (batched to avoid 413 Payload Too Large)
-  checkDuplicates: async (items: Array<{ platform: string; url?: string; text?: string; author?: string; timestamp?: string }>): Promise<{ duplicateIndices: number[]; changedIndices: number[]; changeDetails: Record<number, { fields: string[]; existingContent?: string | null; existingAuthor?: string | null; newContent?: string | null; newAuthor?: string | null }> }> => {
+  checkDuplicates: async (items: Array<{ platform: string; url?: string; text?: string; author?: string; timestamp?: string }>): Promise<{
+    duplicateIndices: number[];
+    changedIndices: number[];
+    mediaIndices: number[];
+    referenceIndices: number[];
+    changeDetails: Record<number, { fields: string[]; existingContent?: string | null; existingAuthor?: string | null; newContent?: string | null; newAuthor?: string | null }>;
+  }> => {
     const BATCH_SIZE = 100;
     const duplicateIndices: number[] = [];
     const changedIndices: number[] = [];
+    const mediaIndices: number[] = [];
+    const referenceIndices: number[] = [];
     const changeDetails: Record<number, { fields: string[] }> = {};
 
     for (let offset = 0; offset < items.length; offset += BATCH_SIZE) {
       const batch = items.slice(offset, offset + BATCH_SIZE);
-      const response = await api.post<{ success: boolean; duplicateIndices: number[]; changedIndices: number[]; changeDetails: Record<number, { fields: string[]; existingContent?: string | null; existingAuthor?: string | null; newContent?: string | null; newAuthor?: string | null }>; duplicateCount: number; changedCount: number }>('/bookmarks/check-duplicates', batch);
+      const response = await api.post<{
+        success: boolean;
+        duplicateIndices: number[];
+        changedIndices: number[];
+        mediaIndices?: number[];
+        referenceIndices?: number[];
+        changeDetails: Record<number, { fields: string[]; existingContent?: string | null; existingAuthor?: string | null; newContent?: string | null; newAuthor?: string | null }>;
+        duplicateCount: number;
+        changedCount: number;
+      }>('/bookmarks/check-duplicates', batch);
       if (!response.data.success) {
         throw new Error('Failed to check for duplicates');
       }
       duplicateIndices.push(...response.data.duplicateIndices.map((i) => i + offset));
-      const batchChangedIndices = response.data.changedIndices.map((i) => i + offset);
-      changedIndices.push(...batchChangedIndices);
-      // Map change details with adjusted indices
+      changedIndices.push(...response.data.changedIndices.map((i) => i + offset));
+      mediaIndices.push(...(response.data.mediaIndices ?? []).map((i) => i + offset));
+      referenceIndices.push(...(response.data.referenceIndices ?? []).map((i) => i + offset));
       if (response.data.changeDetails) {
         Object.entries(response.data.changeDetails).forEach(([key, value]) => {
           changeDetails[parseInt(key) + offset] = value;
@@ -198,7 +265,7 @@ export const bookmarkApi = {
       }
     }
 
-    return { duplicateIndices, changedIndices, changeDetails };
+    return { duplicateIndices, changedIndices, mediaIndices, referenceIndices, changeDetails };
   },
 
   // Tag-related methods

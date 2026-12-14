@@ -6,7 +6,12 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { prisma } from '../db/prismaClient';
-import { serializeBookmarkMedia, SerializedBookmarkMedia } from '../serializers/bookmarkMediaSerializer';
+import {
+  serializeBookmarkMedia,
+  serializeBookmarkReference,
+  SerializedBookmarkMedia,
+  SerializedReference,
+} from '../serializers/bookmarkMediaSerializer';
 import { logger } from '../utils/logger';
 import { BookmarkMediaInput } from '../validators/schemas';
 
@@ -44,6 +49,7 @@ interface NormalizedMedia {
   durationMs: number | null;
   /** Highest bitrate first. Videos include smaller renditions under the size cap. */
   candidateUrls: string[];
+  subtitlePlaylists: string[];
 }
 
 interface FxFormat {
@@ -59,9 +65,17 @@ interface FxMediaItem {
   height?: number;
   duration?: number;
   formats?: FxFormat[];
+  variants?: FxFormat[];
 }
 
 interface FxTweet {
+  id?: string | number;
+  text?: string;
+  url?: string;
+  created_at?: string;
+  raw_text?: { text?: string } | string;
+  author?: { screen_name?: string };
+  quote?: FxTweet | null;
   media?: {
     all?: FxMediaItem[];
     photos?: FxMediaItem[];
@@ -70,11 +84,21 @@ interface FxTweet {
   };
 }
 
+export interface StatusRef {
+  kind: 'quote' | 'link';
+  id: string;
+  handle: string | null;
+  text?: string | null;
+  createdAt?: Date | null;
+}
+
 export interface MediaFetchResult {
   media: SerializedBookmarkMedia[];
   downloaded: number;
   failed: number;
   unavailable: 'not_found' | 'private' | null;
+  references: SerializedReference[];
+  content: string | null;
 }
 
 export interface MissingMediaFetchResult {
@@ -204,6 +228,17 @@ function fxCandidateUrls(item: FxMediaItem): string[] {
   return [...new Set(urls)];
 }
 
+function fxSubtitlePlaylists(item: FxMediaItem): string[] {
+  const urls: string[] = [];
+  const collect = (url?: string) => {
+    if (typeof url === 'string' && url.includes('.m3u8')) urls.push(url);
+  };
+  collect(item.url);
+  for (const format of item.formats ?? []) collect(format.url);
+  for (const variant of item.variants ?? []) collect(variant.url);
+  return [...new Set(urls)];
+}
+
 function kindFromFx(item: FxMediaItem, url: string): MediaKind {
   const type = (item.type || '').toLowerCase();
   if (type === 'gif' || type === 'animated_gif') return 'gif';
@@ -256,6 +291,7 @@ function normalizeFxMedia(tweet: FxTweet): NormalizedMedia[] {
         height: intOrNull(item.height),
         durationMs: durationMs(item.duration),
         candidateUrls: normalizedCandidates.length > 0 ? normalizedCandidates : [remoteUrl],
+        subtitlePlaylists: fxSubtitlePlaylists(item),
       });
     } catch (error) {
       logger.debug('Skipping unusable status media', error);
@@ -275,11 +311,104 @@ function parseStatus(bookmark: { url: string | null; author: string | null; exte
   return null;
 }
 
-async function resolveStatusMedia(bookmark: {
+interface ResolvedStatus {
+  media: NormalizedMedia[];
+  refs: StatusRef[];
+}
+
+function tweetText(tweet: FxTweet): string | null {
+  if (typeof tweet.text === 'string' && tweet.text.trim()) return tweet.text;
+  if (typeof tweet.raw_text === 'string' && tweet.raw_text.trim()) return tweet.raw_text;
+  if (tweet.raw_text && typeof tweet.raw_text === 'object' && tweet.raw_text.text?.trim()) return tweet.raw_text.text;
+  return null;
+}
+
+function tweetStatusId(tweet: FxTweet): string | null {
+  if (tweet.id != null && /^\d+$/.test(String(tweet.id))) return String(tweet.id);
+  const match = tweet.url?.match(/status\/(\d+)/);
+  return match?.[1] ?? null;
+}
+
+function parseCreatedAt(value: string | undefined): Date | null {
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+/** Status ids mentioned in caption text, including URLs the bookmarks page split across lines. */
+export function statusRefsFromText(text: string | null | undefined, ownId: string | null): StatusRef[] {
+  if (!text) return [];
+  const refs: StatusRef[] = [];
+  const seen = new Set<string>();
+  const add = (id: string, handle: string | null) => {
+    if (!/^\d{6,}$/.test(id) || id === ownId || seen.has(id)) return;
+    seen.add(id);
+    refs.push({ kind: 'link', id, handle });
+  };
+  const withHandle = /(?:https?:\/\/(?:www\.)?)?(?:x|twitter)\.com\/([A-Za-z0-9_]+)\/[^\s]*?status\/(\d+)/gi;
+  for (const match of text.matchAll(withHandle)) {
+    const handle = match[1];
+    add(match[2], handle.toLowerCase() === 'i' ? null : handle);
+  }
+  for (const match of text.matchAll(/status\/\s*(\d+)/gi)) add(match[1], null);
+  return refs;
+}
+
+function refsFromTweet(tweet: FxTweet, ownId: string | null): StatusRef[] {
+  const refs: StatusRef[] = [];
+  const quote = tweet.quote;
+  if (quote && typeof quote === 'object') {
+    const id = tweetStatusId(quote);
+    if (id && id !== ownId) {
+      const handle = quote.author?.screen_name?.replace(/^@+/, '') || null;
+      refs.push({
+        kind: 'quote',
+        id,
+        handle,
+        text: tweetText(quote),
+        createdAt: parseCreatedAt(quote.created_at),
+      });
+    }
+  }
+  return mergeStatusRefs(refs, [
+    ...statusRefsFromText(tweetText(tweet), ownId),
+    ...statusRefsFromText(tweet.url, ownId),
+  ]);
+}
+
+function contentWithoutStatusRefs(content: string, refs: StatusRef[]): string | null {
+  let next = content;
+  for (const ref of refs) {
+    next = next.replace(new RegExp(`https?:\\/\\/\\S*${ref.id}\\S*`, 'g'), '');
+    next = next.replace(new RegExp(`(?:x|twitter)\\.com\\/\\S*${ref.id}\\S*`, 'g'), '');
+  }
+  const cleaned = next.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').replace(/[ \t]{2,}/g, ' ').trim();
+  return cleaned || null;
+}
+
+function mergeStatusRefs(primary: StatusRef[], extra: StatusRef[]): StatusRef[] {
+  const byId = new Map<string, StatusRef>();
+  for (const ref of [...primary, ...extra]) {
+    const existing = byId.get(ref.id);
+    if (!existing) {
+      byId.set(ref.id, ref);
+      continue;
+    }
+    if (ref.kind === 'quote') {
+      byId.set(ref.id, { ...existing, ...ref, kind: 'quote', text: ref.text ?? existing.text, handle: ref.handle ?? existing.handle });
+      continue;
+    }
+    if (!existing.text && ref.text) byId.set(ref.id, { ...existing, text: ref.text });
+    if (!existing.handle && ref.handle) byId.set(ref.id, { ...existing, handle: ref.handle });
+  }
+  return [...byId.values()].slice(0, 8);
+}
+
+async function resolveStatus(bookmark: {
   url: string | null;
   author: string | null;
   externalId: string | null;
-}): Promise<NormalizedMedia[]> {
+}): Promise<ResolvedStatus> {
   const status = parseStatus(bookmark);
   if (!status) throw new MediaRequestError('Bookmark has no X status URL', 400);
 
@@ -296,7 +425,7 @@ async function resolveStatusMedia(bookmark: {
     if (!response.ok) throw new MediaRequestError(`Status lookup failed (${response.status})`, 502);
     const body = (await response.json()) as { tweet?: FxTweet };
     if (!body.tweet) throw new MediaRequestError('Status lookup returned no post', 502);
-    return normalizeFxMedia(body.tweet);
+    return { media: normalizeFxMedia(body.tweet), refs: refsFromTweet(body.tweet, bookmark.externalId) };
   } catch (error) {
     if (error instanceof MediaRequestError) throw error;
     throw new MediaRequestError('Status lookup failed', 502);
@@ -390,9 +519,68 @@ export async function upsertBookmarkMedia(bookmarkId: string, items: BookmarkMed
       height: null,
       durationMs: null,
       candidateUrls: remoteUrl ? [remoteUrl] : [],
+      subtitlePlaylists: [],
     });
   });
   await upsertNormalized(bookmarkId, normalized);
+}
+
+/** True when the sync has a photo, GIF, or video this bookmark does not already know about. */
+export async function incomingMediaNeedsSave(bookmarkId: string, items: BookmarkMediaInput[]): Promise<boolean> {
+  if (items.length === 0) return false;
+  const existing = await prisma.bookmarkMedia.findMany({
+    where: { bookmarkId },
+    select: { externalKey: true, kind: true, remoteUrl: true },
+  });
+  const byKey = new Map(existing.map((row) => [row.externalKey, row]));
+  const seen = new Set<string>();
+  for (let position = 0; position < items.length; position++) {
+    const item = items[position];
+    let remoteUrl: string | null = null;
+    let posterUrl: string | null = null;
+    try {
+      remoteUrl = item.remoteUrl ? normalizeMediaUrl(item.remoteUrl, item.kind) : null;
+      posterUrl = item.posterUrl ? normalizeMediaUrl(item.posterUrl, 'photo') : null;
+    } catch {
+      return true;
+    }
+    if (item.kind !== 'video' && !remoteUrl) return true;
+    const externalKey = buildExternalKey(item.kind, remoteUrl, posterUrl, position);
+    if (seen.has(externalKey)) continue;
+    seen.add(externalKey);
+    const row = byKey.get(externalKey);
+    if (!row) {
+      const placeholderAlreadyKnown =
+        (item.kind === 'video' || item.kind === 'gif') &&
+        remoteUrl == null &&
+        existing.some((candidate) => candidate.kind === 'video' || candidate.kind === 'gif');
+      if (!placeholderAlreadyKnown) return true;
+      continue;
+    }
+    if (remoteUrl && row.remoteUrl == null) return true;
+  }
+  return false;
+}
+
+/** True when a quoted or linked post is not already attached to this bookmark. */
+export async function incomingReferencesNeedSave(
+  bookmarkId: string,
+  ownExternalId: string | null,
+  refs: Array<{ kind: 'quote' | 'link'; url: string }>
+): Promise<boolean> {
+  if (refs.length === 0) return false;
+  const existing = await prisma.bookmarkReference.findMany({
+    where: { fromBookmarkId: bookmarkId },
+    select: { kind: true, toBookmark: { select: { externalId: true } } },
+  });
+  const byId = new Map(existing.map((row) => [row.toBookmark.externalId, row.kind]));
+  for (const ref of refs) {
+    const id = ref.url.match(/status\/(\d+)/)?.[1];
+    if (!id || id === ownExternalId) continue;
+    const kind = byId.get(id);
+    if (!kind || (ref.kind === 'quote' && kind !== 'quote')) return true;
+  }
+  return false;
 }
 
 async function markFailed(id: string, message: string): Promise<BookmarkMedia> {
@@ -495,7 +683,268 @@ async function downloadOne(media: BookmarkMedia, candidateUrls?: string[]): Prom
   return markFailed(media.id, lastError);
 }
 
-export async function fetchBookmarkMedia(bookmarkId: string, options?: { force?: boolean }): Promise<MediaFetchResult> {
+/** WebVTT cues as paragraphs. Rolling captions that extend the previous line replace it. */
+export function vttToMarkdown(vtt: string): string {
+  const lines = vtt.replace(/^\uFEFF/, '').replace(/\r/g, '').split('\n');
+  const cues: string[] = [];
+  let buffer: string[] = [];
+  let skippingNote = false;
+  const flush = () => {
+    const text = buffer
+      .join(' ')
+      .replace(/<[^>]+>/g, '')
+      .replace(/&nbsp;/g, ' ')
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/\s+/g, ' ')
+      .trim();
+    buffer = [];
+    if (!text) return;
+    const previous = cues[cues.length - 1];
+    if (!previous) {
+      cues.push(text);
+      return;
+    }
+    if (text === previous || previous.startsWith(text)) return;
+    if (text.startsWith(previous)) {
+      cues[cues.length - 1] = text;
+      return;
+    }
+    cues.push(text);
+  };
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('WEBVTT') || trimmed.startsWith('STYLE') || trimmed.startsWith('X-TIMESTAMP-MAP')) continue;
+    if (trimmed.startsWith('NOTE')) {
+      skippingNote = true;
+      continue;
+    }
+    if (skippingNote) {
+      if (!trimmed) skippingNote = false;
+      continue;
+    }
+    if (trimmed.includes('-->')) {
+      flush();
+      continue;
+    }
+    if (!trimmed) {
+      flush();
+      continue;
+    }
+    if (/^\d+$/.test(trimmed)) continue;
+    buffer.push(trimmed);
+  }
+  flush();
+  return cues.join('\n\n');
+}
+
+async function fetchAllowedText(rawUrl: string, maxChars: number): Promise<string> {
+  const url = assertAllowedMediaUrl(rawUrl);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 20_000);
+  try {
+    const response = await fetch(url.toString(), {
+      signal: controller.signal,
+      redirect: 'follow',
+      headers: DOWNLOAD_HEADERS,
+    });
+    if (!response.ok) throw new Error(`Subtitle lookup failed (${response.status})`);
+    assertAllowedMediaUrl(response.url);
+    const text = await response.text();
+    return text.length > maxChars ? text.slice(0, maxChars) : text;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function subtitlePlaylistScore(line: string): { uri: string; score: number } | null {
+  if (!line.startsWith('#EXT-X-MEDIA') || !/TYPE=SUBTITLES/.test(line)) return null;
+  const uri = line.match(/URI="([^"]+)"/)?.[1];
+  if (!uri) return null;
+  const lang = line.match(/LANGUAGE="([^"]+)"/)?.[1]?.toLowerCase() ?? '';
+  const name = line.match(/NAME="([^"]+)"/)?.[1]?.toLowerCase() ?? '';
+  let score = 1;
+  if (lang === 'en' || lang.startsWith('en-')) score += 10;
+  if (name.includes('english')) score += 5;
+  if (/AUTOSELECT=YES/.test(line)) score += 1;
+  return { uri, score };
+}
+
+async function subtitleFilesFromPlaylist(playlistUrl: string): Promise<string[]> {
+  let playlist: string;
+  try {
+    playlist = await fetchAllowedText(playlistUrl, 1_000_000);
+  } catch (error) {
+    logger.debug('Skipping subtitle playlist', error);
+    return [];
+  }
+  const tracks = playlist
+    .split('\n')
+    .map((line) => subtitlePlaylistScore(line.trim()))
+    .filter((track): track is { uri: string; score: number } => track != null)
+    .sort((a, b) => b.score - a.score);
+  const files: string[] = [];
+  for (const track of tracks) {
+    let trackUrl: string;
+    try {
+      trackUrl = new URL(track.uri, playlistUrl).toString();
+      assertAllowedMediaUrl(trackUrl);
+    } catch {
+      continue;
+    }
+    if (/\.vtt(\?|$)/i.test(trackUrl)) return [trackUrl];
+    let child: string;
+    try {
+      child = await fetchAllowedText(trackUrl, 1_000_000);
+    } catch (error) {
+      logger.debug('Skipping subtitle track', error);
+      continue;
+    }
+    for (const line of child.split('\n')) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      if (!/\.vtt(\?|$)/i.test(trimmed)) continue;
+      try {
+        const fileUrl = new URL(trimmed, trackUrl).toString();
+        assertAllowedMediaUrl(fileUrl);
+        files.push(fileUrl);
+      } catch {
+        continue;
+      }
+      if (files.length >= 120) return files;
+    }
+    if (files.length > 0) return files;
+  }
+  return files;
+}
+
+async function maybeStoreSubtitles(media: BookmarkMedia, playlists: string[]): Promise<BookmarkMedia> {
+  if (media.text || media.kind !== 'video' || playlists.length === 0) return media;
+  try {
+    const chunks: string[] = [];
+    for (const playlist of playlists) {
+      const files = await subtitleFilesFromPlaylist(playlist);
+      for (const file of files) {
+        chunks.push(await fetchAllowedText(file, 500_000));
+        if (chunks.join('\n').length >= 500_000) break;
+      }
+      if (chunks.length > 0) break;
+    }
+    const text = vttToMarkdown(chunks.join('\n\n')).slice(0, 100_000);
+    if (!text) return media;
+    return prisma.bookmarkMedia.update({
+      where: { id: media.id },
+      data: { text, textSource: 'subtitles' },
+    });
+  } catch (error) {
+    logger.debug('No subtitles stored', { mediaId: media.id, error });
+    return media;
+  }
+}
+
+async function listBookmarkReferences(bookmarkId: string): Promise<SerializedReference[]> {
+  const refs = await prisma.bookmarkReference.findMany({
+    where: { fromBookmarkId: bookmarkId, toBookmark: { deletedAt: null } },
+    orderBy: { createdAt: 'asc' },
+    include: { toBookmark: { include: { media: { orderBy: { position: 'asc' } } } } },
+  });
+  return refs
+    .map((ref) => serializeBookmarkReference(ref.kind, ref.toBookmark))
+    .sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'quote' ? -1 : 1));
+}
+
+async function ensureReferencedBookmark(
+  fromId: string,
+  ref: StatusRef,
+  options: { fetchMedia: boolean }
+): Promise<void> {
+  const url = ref.handle
+    ? `https://x.com/${ref.handle}/status/${ref.id}`
+    : `https://x.com/i/status/${ref.id}`;
+  let target = await prisma.bookmark.findUnique({
+    where: { source_externalId: { source: 'x', externalId: ref.id } },
+  });
+  if (!target) {
+    target = await prisma.bookmark.create({
+      data: {
+        source: 'x',
+        externalId: ref.id,
+        url,
+        author: ref.handle,
+        content: ref.text ?? null,
+        sourceCreatedAt: ref.createdAt ?? null,
+        savedDirectly: false,
+        firstIngestedAt: new Date(),
+        lastIngestedAt: new Date(),
+      },
+    });
+  } else if (!target.deletedAt) {
+    const patch: { content?: string; author?: string; url?: string; sourceCreatedAt?: Date } = {};
+    if (!target.content && ref.text) patch.content = ref.text;
+    if (!target.author && ref.handle) patch.author = ref.handle;
+    if (!target.url) patch.url = url;
+    if (!target.sourceCreatedAt && ref.createdAt) patch.sourceCreatedAt = ref.createdAt;
+    if (Object.keys(patch).length > 0) {
+      target = await prisma.bookmark.update({ where: { id: target.id }, data: patch });
+    }
+  }
+  if (target.id === fromId || target.deletedAt) return;
+
+  const existing = await prisma.bookmarkReference.findUnique({
+    where: { fromBookmarkId_toBookmarkId: { fromBookmarkId: fromId, toBookmarkId: target.id } },
+  });
+  if (!existing) {
+    await prisma.bookmarkReference.create({
+      data: { fromBookmarkId: fromId, toBookmarkId: target.id, kind: ref.kind },
+    });
+  } else if (ref.kind === 'quote' && existing.kind !== 'quote') {
+    await prisma.bookmarkReference.update({ where: { id: existing.id }, data: { kind: 'quote' } });
+  }
+
+  if (!options.fetchMedia) return;
+  try {
+    await fetchBookmarkMedia(target.id, { force: false, followReferences: false });
+  } catch (error) {
+    logger.warn('Failed to fetch referenced post', { fromId, statusId: ref.id, error });
+  }
+}
+
+async function attachReferences(
+  bookmark: { id: string; externalId: string | null },
+  refs: StatusRef[],
+  options: { fetchMedia: boolean }
+): Promise<void> {
+  const seen = new Set<string>();
+  for (const ref of refs.slice(0, 8)) {
+    if (!ref.id || ref.id === bookmark.externalId || seen.has(ref.id)) continue;
+    seen.add(ref.id);
+    await ensureReferencedBookmark(bookmark.id, ref, options);
+  }
+}
+
+export async function linkIncomingReferences(
+  bookmarkId: string,
+  ownExternalId: string | null,
+  refs: Array<{ kind: 'quote' | 'link'; url: string }>
+): Promise<void> {
+  const parsed: StatusRef[] = [];
+  for (const ref of refs) {
+    const match = ref.url.match(/https?:\/\/(?:www\.)?(?:x|twitter)\.com\/([A-Za-z0-9_]+)\/status\/(\d+)/i);
+    if (!match) continue;
+    parsed.push({
+      kind: ref.kind,
+      id: match[2],
+      handle: match[1].toLowerCase() === 'i' ? null : match[1],
+    });
+  }
+  await attachReferences({ id: bookmarkId, externalId: ownExternalId }, mergeStatusRefs(parsed, []), { fetchMedia: false });
+}
+
+export async function fetchBookmarkMedia(
+  bookmarkId: string,
+  options?: { force?: boolean; followReferences?: boolean }
+): Promise<MediaFetchResult> {
   const bookmark = await prisma.bookmark.findUnique({
     where: { id: bookmarkId },
     include: { media: { orderBy: { position: 'asc' } } },
@@ -503,61 +952,86 @@ export async function fetchBookmarkMedia(bookmarkId: string, options?: { force?:
   if (!bookmark || bookmark.deletedAt) throw new MediaRequestError('Bookmark not found', 404);
   if (bookmark.source !== 'x') throw new MediaRequestError('Media fetch is only supported for X bookmarks', 400);
 
+  const followReferences = options?.followReferences !== false;
   let rows = bookmark.media;
   const needsSmallerVideo = rows.some((row) => row.kind === 'video' && row.error?.includes('250MB'));
   const needsResolve =
     options?.force === true || rows.length === 0 || rows.some((row) => row.remoteUrl == null) || needsSmallerVideo;
+  const needsStatus = needsResolve || (followReferences && bookmark.referencesResolvedAt == null);
   const candidatesByKey = new Map<string, string[]>();
-  if (needsResolve) {
-    let resolved: NormalizedMedia[];
+  const subtitlesByKey = new Map<string, string[]>();
+  let statusRefs = statusRefsFromText(bookmark.content, bookmark.externalId);
+  let unavailable: 'not_found' | 'private' | null = null;
+
+  if (needsStatus) {
     try {
-      resolved = await resolveStatusMedia(bookmark);
-    } catch (error) {
-      const unavailable = unavailableReason(error);
-      if (unavailable && rows.every((row) => row.status !== 'stored')) {
-        await prisma.bookmark.update({ where: { id: bookmarkId }, data: { mediaResolvedAt: new Date() } });
-        return { media: [], downloaded: 0, failed: 0, unavailable };
+      const resolved = await resolveStatus(bookmark);
+      statusRefs = mergeStatusRefs(resolved.refs, statusRefs);
+      if (needsResolve && resolved.media.length > 0) {
+        for (const item of resolved.media) {
+          candidatesByKey.set(item.externalKey, item.candidateUrls);
+          if (item.subtitlePlaylists.length > 0) subtitlesByKey.set(item.externalKey, item.subtitlePlaylists);
+        }
+        await prisma.bookmarkMedia.deleteMany({
+          where: { bookmarkId, remoteUrl: null, status: 'pending' },
+        });
+        await upsertNormalized(bookmarkId, resolved.media);
+        rows = await prisma.bookmarkMedia.findMany({
+          where: { bookmarkId },
+          orderBy: { position: 'asc' },
+        });
       }
-      throw error;
-    }
-    const nothingToDownload = resolved.length === 0 && rows.every((row) => row.remoteUrl == null);
-    if (nothingToDownload) {
-      await prisma.bookmark.update({ where: { id: bookmarkId }, data: { mediaResolvedAt: new Date() } });
-      return { media: [], downloaded: 0, failed: 0, unavailable: null };
-    }
-    if (resolved.length > 0) {
-      for (const item of resolved) candidatesByKey.set(item.externalKey, item.candidateUrls);
-      await prisma.bookmarkMedia.deleteMany({
-        where: { bookmarkId, remoteUrl: null, status: 'pending' },
-      });
-      await upsertNormalized(bookmarkId, resolved);
-      rows = await prisma.bookmarkMedia.findMany({
-        where: { bookmarkId },
-        orderBy: { position: 'asc' },
-      });
+    } catch (error) {
+      unavailable = unavailableReason(error);
+      if (!unavailable) throw error;
     }
   }
 
   let downloaded = 0;
   let failed = 0;
   const updated: BookmarkMedia[] = [];
-  for (const row of rows) {
-    if (row.status === 'stored' && row.storagePath && (await fileExists(row.storagePath))) {
-      updated.push(row);
-      continue;
+  if (!unavailable) {
+    for (const row of rows) {
+      let next = row;
+      const alreadyStored = row.status === 'stored' && row.storagePath != null && (await fileExists(row.storagePath));
+      if (!alreadyStored) {
+        next = await downloadOne(row, candidatesByKey.get(row.externalKey));
+        if (next.status === 'stored') downloaded += 1;
+        if (next.status === 'failed') failed += 1;
+      }
+      const playlists = subtitlesByKey.get(next.externalKey) ?? [];
+      if (playlists.length > 0) next = await maybeStoreSubtitles(next, playlists);
+      updated.push(next);
     }
-    const next = await downloadOne(row, candidatesByKey.get(row.externalKey));
-    if (next.status === 'stored') downloaded += 1;
-    if (next.status === 'failed') failed += 1;
-    updated.push(next);
+  } else if (rows.some((row) => row.status === 'stored')) {
+    updated.push(...rows);
+  }
+
+  let content = bookmark.content;
+  if (followReferences && content && statusRefs.length > 0) {
+    const stripped = contentWithoutStatusRefs(content, statusRefs);
+    if (stripped !== content) content = stripped;
   }
 
   await prisma.bookmark.update({ where: { id: bookmarkId }, data: { mediaResolvedAt: new Date() } });
+  if (followReferences) {
+    await attachReferences(bookmark, statusRefs, { fetchMedia: true });
+    await prisma.bookmark.update({
+      where: { id: bookmarkId },
+      data: {
+        referencesResolvedAt: new Date(),
+        ...(content !== bookmark.content ? { content } : {}),
+      },
+    });
+  }
+
   return {
     media: updated.map(serializeBookmarkMedia),
     downloaded,
     failed,
-    unavailable: null,
+    unavailable,
+    references: await listBookmarkReferences(bookmarkId),
+    content,
   };
 }
 
@@ -573,7 +1047,9 @@ export async function fetchMissingXMedia(): Promise<MissingMediaFetchResult> {
     where: {
       source: 'x',
       deletedAt: null,
+      savedDirectly: true,
       OR: [
+        { referencesResolvedAt: null },
         { mediaResolvedAt: null, media: { none: {} } },
         { media: { some: { status: { not: 'stored' } } } },
       ],

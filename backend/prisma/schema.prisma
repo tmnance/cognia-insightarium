@@ -22,9 +22,13 @@ model Bookmark {
   lastIngestedAt  DateTime? // Most recent successful ingestion
   deletedAt       DateTime? // Soft delete timestamp (null = not deleted)
   mediaResolvedAt DateTime? // When X media was last looked up for this bookmark
+  referencesResolvedAt DateTime? // When quoted and linked posts were last looked up
+  savedDirectly   Boolean  @default(true) // False when this row exists only as a quote or link target
 
   tags            BookmarkTag[]
   media           BookmarkMedia[]
+  referencesFrom  BookmarkReference[] @relation("ReferenceFrom")
+  referencesTo    BookmarkReference[] @relation("ReferenceTo")
 
   @@unique([source, externalId])
   @@index([url])
@@ -83,6 +87,8 @@ model BookmarkMedia {
   durationMs  Int?
   error       String?
   fetchedAt   DateTime?
+  text        String? // Markdown reading of an image, or a video's subtitle track
+  textSource  String? // vision | subtitles
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 
@@ -91,6 +97,21 @@ model BookmarkMedia {
   @@unique([bookmarkId, externalKey])
   @@index([bookmarkId])
   @@index([status])
+}
+
+model BookmarkReference {
+  id             String   @id @default(cuid())
+  fromBookmarkId String
+  toBookmarkId   String
+  kind           String // quote | link
+  createdAt      DateTime @default(now())
+
+  fromBookmark Bookmark @relation("ReferenceFrom", fields: [fromBookmarkId], references: [id], onDelete: Cascade)
+  toBookmark   Bookmark @relation("ReferenceTo", fields: [toBookmarkId], references: [id], onDelete: Cascade)
+
+  @@unique([fromBookmarkId, toBookmarkId])
+  @@index([fromBookmarkId])
+  @@index([toBookmarkId])
 }
 
 
