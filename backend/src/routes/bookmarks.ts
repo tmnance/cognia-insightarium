@@ -10,6 +10,15 @@ import {
   removeTagFromBookmark,
   getTagBySlug,
 } from '../services/tagService';
+import {
+  fetchBookmarkMedia,
+  fetchMissingXMedia,
+  getStoredMediaFile,
+  MediaRequestError,
+  upsertBookmarkMedia,
+} from '../services/bookmarkMediaService';
+import { serializeBookmarkMedia } from '../serializers/bookmarkMediaSerializer';
+import { bookmarkMediaListSchema } from '../validators/schemas';
 
 const router = express.Router();
 
@@ -264,6 +273,13 @@ router.post('/bulk', async (req: Request, res: Response) => {
           });
         }
 
+        if (source === 'x' && !bookmark.deletedAt) {
+          const incoming = readIncomingMedia(item.media);
+          if (incoming.length > 0) {
+            await upsertBookmarkMedia(bookmark.id, incoming);
+          }
+        }
+
         savedBookmarks.push(bookmark);
       } catch (error) {
         logger.error('Error saving bookmark item', { item, error });
@@ -287,6 +303,72 @@ router.post('/bulk', async (req: Request, res: Response) => {
       success: false,
       error: error instanceof Error ? error.message : 'Failed to save bookmarks',
     });
+  }
+});
+
+function readIncomingMedia(media: unknown) {
+  if (media == null) return [];
+  const parsed = bookmarkMediaListSchema.safeParse(media);
+  if (!parsed.success) throw new Error('Invalid media payload');
+  return parsed.data;
+}
+
+function sendMediaError(res: Response, error: unknown, fallback: string) {
+  if (error instanceof MediaRequestError) {
+    return res.status(error.statusCode).json({ success: false, error: error.message });
+  }
+  logger.error(fallback, error);
+  return res.status(500).json({ success: false, error: fallback });
+}
+
+/**
+ * POST /api/bookmarks/media/fetch
+ * Resolve and download media for X bookmarks that do not have stored files yet.
+ */
+router.post('/media/fetch', async (_req: Request, res: Response) => {
+  try {
+    const result = await fetchMissingXMedia();
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    return sendMediaError(res, error, 'Failed to fetch media');
+  }
+});
+
+/**
+ * POST /api/bookmarks/:id/media/fetch
+ * Resolve and download media for one X bookmark.
+ */
+router.post('/:id/media/fetch', async (req: Request, res: Response) => {
+  try {
+    const result = await fetchBookmarkMedia(req.params.id, { force: true });
+    return res.json({
+      success: true,
+      media: result.media,
+      downloaded: result.downloaded,
+      failed: result.failed,
+      unavailable: result.unavailable,
+    });
+  } catch (error) {
+    return sendMediaError(res, error, 'Failed to fetch media');
+  }
+});
+
+/**
+ * GET /api/bookmarks/:id/media/:mediaId/file
+ * Stream a stored media file.
+ */
+router.get('/:id/media/:mediaId/file', async (req: Request, res: Response) => {
+  try {
+    const file = await getStoredMediaFile(req.params.id, req.params.mediaId);
+    res.setHeader('Content-Type', file.mimeType);
+    res.setHeader('Cache-Control', 'private, max-age=86400');
+    return res.sendFile(file.absolutePath, (err) => {
+      if (err && !res.headersSent) {
+        res.status(404).json({ success: false, error: 'Media not found' });
+      }
+    });
+  } catch (error) {
+    return sendMediaError(res, error, 'Failed to read media');
   }
 });
 
@@ -328,6 +410,9 @@ router.get('/', async (req: Request, res: Response) => {
             tag: true,
           },
         },
+        media: {
+          orderBy: { position: 'asc' },
+        },
       },
       orderBy: {
         createdAt: 'desc',
@@ -341,6 +426,7 @@ router.get('/', async (req: Request, res: Response) => {
         ...bt.tag,
         autoTagged: bt.autoTagged,
       })),
+      media: bookmark.media.map(serializeBookmarkMedia),
     }));
 
     return res.json({

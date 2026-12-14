@@ -21,8 +21,10 @@ model Bookmark {
   firstIngestedAt DateTime? // First time the system fetched this content
   lastIngestedAt  DateTime? // Most recent successful ingestion
   deletedAt       DateTime? // Soft delete timestamp (null = not deleted)
+  mediaResolvedAt DateTime? // When X media was last looked up for this bookmark
 
   tags            BookmarkTag[]
+  media           BookmarkMedia[]
 
   @@unique([source, externalId])
   @@index([url])
@@ -62,6 +64,33 @@ model BookmarkTag {
   @@index([bookmarkId])
   @@index([tagId])
   @@index([autoTagged])
+}
+
+model BookmarkMedia {
+  id          String    @id @default(cuid())
+  bookmarkId  String
+  position    Int
+  kind        String // photo, gif, video
+  externalKey String // stable id from the media URL, unique per bookmark
+  remoteUrl   String?
+  posterUrl   String?
+  status      String    @default("pending") // pending, stored, failed
+  storagePath String? // path relative to backend/data/media
+  mimeType    String?
+  byteSize    Int?
+  width       Int?
+  height      Int?
+  durationMs  Int?
+  error       String?
+  fetchedAt   DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  bookmark Bookmark @relation(fields: [bookmarkId], references: [id], onDelete: Cascade)
+
+  @@unique([bookmarkId, externalKey])
+  @@index([bookmarkId])
+  @@index([status])
 }
 
 

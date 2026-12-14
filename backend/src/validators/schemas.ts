@@ -31,3 +31,13 @@ export const updateTagSchema = z.object({
 });
 
 export type UpdateTagInput = z.infer<typeof updateTagSchema>;
+
+export const bookmarkMediaInputSchema = z.object({
+  kind: z.enum(['photo', 'gif', 'video']),
+  remoteUrl: z.string().url().nullable().optional(),
+  posterUrl: z.string().url().nullable().optional(),
+});
+
+export const bookmarkMediaListSchema = z.array(bookmarkMediaInputSchema).max(20);
+
+export type BookmarkMediaInput = z.infer<typeof bookmarkMediaInputSchema>;

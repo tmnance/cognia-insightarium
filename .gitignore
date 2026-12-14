@@ -49,3 +49,6 @@ backups/*.sql.gz
 
 # Build outputs
 *.tsbuildinfo
+
+# Downloaded bookmark media
+backend/data/

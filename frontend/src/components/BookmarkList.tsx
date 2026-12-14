@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
-import { Bookmark, Tag, bookmarkApi } from '../services/api';
+import { Bookmark, BookmarkMedia, Tag, bookmarkApi } from '../services/api';
 
 interface BookmarkListProps {
   bookmarks: Bookmark[];
@@ -8,6 +8,7 @@ interface BookmarkListProps {
   onTagAdded?: (bookmarkId: string) => void;
   onTagRemoved?: (bookmarkId: string) => void;
   onBookmarkDeleted?: (bookmarkId: string) => void;
+  onMediaUpdated?: (bookmarkId: string, media: BookmarkMedia[]) => void;
   allTags?: Tag[];
 }
 
@@ -19,11 +20,50 @@ interface BookmarkItemProps {
   onTagAdded?: (bookmarkId: string) => void;
   onTagRemoved?: (bookmarkId: string) => void;
   onBookmarkDeleted?: (bookmarkId: string) => void;
+  onMediaUpdated?: (bookmarkId: string, media: BookmarkMedia[]) => void;
   allTags?: Tag[];
   getSourceBadgeColor: (source: string) => string;
   getTagStyle: (tag: Tag) => React.CSSProperties;
   formatDate: (dateString: string) => string;
   getFullDate: (dateString: string) => string;
+}
+
+function mediaSummary(media: BookmarkMedia[]): string {
+  const counts = { photo: 0, gif: 0, video: 0 };
+  for (const item of media) counts[item.kind] += 1;
+  const parts: string[] = [];
+  if (counts.photo > 0) parts.push(`${counts.photo} photo${counts.photo === 1 ? '' : 's'}`);
+  if (counts.gif > 0) parts.push(`${counts.gif} GIF${counts.gif === 1 ? '' : 's'}`);
+  if (counts.video > 0) parts.push(`${counts.video} video${counts.video === 1 ? '' : 's'}`);
+  const unsaved = media.some((item) => item.status !== 'stored');
+  return `${parts.join(', ')}${unsaved ? ' · not saved' : ''}`;
+}
+
+function MediaPreview({ item }: { item: BookmarkMedia }) {
+  if (item.status !== 'stored' || !item.url) {
+    return (
+      <span className="text-xs text-gray-500">
+        {item.kind} {item.status}
+        {item.error ? `: ${item.error}` : ''}
+      </span>
+    );
+  }
+  const playAsVideo = item.kind === 'video' || item.mimeType?.startsWith('video/');
+  if (playAsVideo) {
+    const isGif = item.kind === 'gif';
+    return (
+      <video
+        src={item.url}
+        controls={!isGif}
+        autoPlay={isGif}
+        loop={isGif}
+        muted={isGif}
+        playsInline
+        className="max-h-64 max-w-full rounded-md bg-black"
+      />
+    );
+  }
+  return <img src={item.url} alt="" className="max-h-64 max-w-full rounded-md" />;
 }
 
 function BookmarkItem({
@@ -34,6 +74,7 @@ function BookmarkItem({
   onTagAdded,
   onTagRemoved,
   onBookmarkDeleted,
+  onMediaUpdated,
   allTags = [],
   getSourceBadgeColor,
   getTagStyle,
@@ -46,6 +87,9 @@ function BookmarkItem({
   const [isRemovingTag, setIsRemovingTag] = useState<string | null>(null);
   const [isAddingTag, setIsAddingTag] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [media, setMedia] = useState<BookmarkMedia[]>(bookmark.media ?? []);
+  const [isFetchingMedia, setIsFetchingMedia] = useState(false);
+  const [mediaError, setMediaError] = useState<string | null>(null);
   const [tagFilterQuery, setTagFilterQuery] = useState('');
   const [selectedTagIndex, setSelectedTagIndex] = useState(0);
   const tagSelectorRef = useRef<HTMLDivElement>(null);
@@ -215,6 +259,26 @@ function BookmarkItem({
     }
   }, [isExpanded, bookmark.content]);
 
+  useEffect(() => {
+    setMedia(bookmark.media ?? []);
+  }, [bookmark.media]);
+
+  const handleFetchMedia = async () => {
+    setIsFetchingMedia(true);
+    setMediaError(null);
+    try {
+      const updated = await bookmarkApi.fetchBookmarkMedia(bookmark.id);
+      setMedia(updated.media);
+      onMediaUpdated?.(bookmark.id, updated.media);
+    } catch (err) {
+      setMediaError(err instanceof Error ? err.message : 'Failed to fetch media');
+    } finally {
+      setIsFetchingMedia(false);
+    }
+  };
+
+  const needsMediaFetch = bookmark.source === 'x' && (media.length === 0 || media.some((item) => item.status !== 'stored'));
+
   const displayDate = bookmark.sourceCreatedAt || bookmark.createdAt;
   const displayDateLabel = bookmark.sourceCreatedAt ? 'Posted' : 'Added';
 
@@ -237,6 +301,9 @@ function BookmarkItem({
           <span className="text-xs text-gray-600 font-medium" title={getFullDate(displayDate)}>
             {displayDateLabel}: {formatDate(displayDate)}
           </span>
+          {media.length > 0 && (
+            <span className="text-xs text-gray-600 font-medium">{mediaSummary(media)}</span>
+          )}
           {((bookmark.sourceCreatedAt && bookmark.createdAt) ||
             (bookmark.lastIngestedAt && bookmark.lastIngestedAt !== bookmark.createdAt)) && (
             <span
@@ -300,6 +367,29 @@ function BookmarkItem({
               {isExpanded ? 'Show less' : 'Show more'}
             </button>
           )}
+        </div>
+      )}
+
+      {(media.length > 0 || needsMediaFetch) && (
+        <div className="mt-3 space-y-2">
+          {media.length > 0 && (
+            <div className="flex flex-wrap gap-2 items-start">
+              {media.map((item) => (
+                <MediaPreview key={item.id} item={item} />
+              ))}
+            </div>
+          )}
+          {needsMediaFetch && (
+            <button
+              type="button"
+              onClick={handleFetchMedia}
+              disabled={isFetchingMedia}
+              className="text-sm font-medium text-emerald-700 hover:text-emerald-900 disabled:opacity-50"
+            >
+              {isFetchingMedia ? 'Fetching media...' : 'Fetch media'}
+            </button>
+          )}
+          {mediaError && <p className="text-xs text-red-600">{mediaError}</p>}
         </div>
       )}
 
@@ -459,7 +549,7 @@ function BookmarkItem({
   );
 }
 
-export default function BookmarkList({ bookmarks, isLoading, onTagClick, onTagAdded, onTagRemoved, onBookmarkDeleted, allTags }: BookmarkListProps) {
+export default function BookmarkList({ bookmarks, isLoading, onTagClick, onTagAdded, onTagRemoved, onBookmarkDeleted, onMediaUpdated, allTags }: BookmarkListProps) {
   const [expandedBookmarks, setExpandedBookmarks] = useState<Set<string>>(new Set());
 
   const toggleExpand = (bookmarkId: string) => {
@@ -566,6 +656,7 @@ export default function BookmarkList({ bookmarks, isLoading, onTagClick, onTagAd
           onTagAdded={onTagAdded}
           onTagRemoved={onTagRemoved}
           onBookmarkDeleted={onBookmarkDeleted}
+          onMediaUpdated={onMediaUpdated}
           allTags={allTags}
           getSourceBadgeColor={getSourceBadgeColor}
           getTagStyle={getTagStyle}

@@ -1,6 +1,6 @@
 import { useEffect, useState, useMemo, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Bookmark, Tag, bookmarkApi, configApi, SavedBookmarkUrl } from '../services/api';
+import { Bookmark, BookmarkMedia, Tag, bookmarkApi, configApi, SavedBookmarkUrl } from '../services/api';
 import BookmarkList from '../components/BookmarkList';
 import AddBookmarkForm from '../components/AddBookmarkForm';
 
@@ -22,6 +22,8 @@ export default function Dashboard() {
   const [isAddBookmarkModalOpen, setIsAddBookmarkModalOpen] = useState(false);
   const [savedBookmarkUrls, setSavedBookmarkUrls] = useState<SavedBookmarkUrl[]>([]);
   const [syncDropdownOpen, setSyncDropdownOpen] = useState(false);
+  const [isFetchingMedia, setIsFetchingMedia] = useState(false);
+  const [mediaStatus, setMediaStatus] = useState<string | null>(null);
   const syncDropdownRef = useRef<HTMLDivElement>(null);
   const isInitializingFromUrl = useRef(true);
   const hasLoadedBookmarksOnce = useRef(false);
@@ -153,6 +155,72 @@ export default function Dashboard() {
       setError(err instanceof Error ? err.message : 'Failed to load bookmarks');
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleMediaUpdated = (bookmarkId: string, media: BookmarkMedia[]) => {
+    setAllBookmarks((prev) =>
+      prev.map((bookmark) => (bookmark.id === bookmarkId ? { ...bookmark, media } : bookmark))
+    );
+  };
+
+  const handleFetchMissingMedia = async () => {
+    const pending = allBookmarks.filter((bookmark) => {
+      if (bookmark.source !== 'x') return false;
+      const media = bookmark.media ?? [];
+      if (media.some((item) => item.status !== 'stored')) return true;
+      return media.length === 0 && !bookmark.mediaResolvedAt;
+    });
+
+    setIsFetchingMedia(true);
+    setMediaStatus(null);
+    setError(null);
+
+    if (pending.length === 0) {
+      setMediaStatus('No X bookmarks are waiting for media.');
+      setIsFetchingMedia(false);
+      return;
+    }
+
+    let downloaded = 0;
+    let failed = 0;
+    let notFound = 0;
+    let privatePosts = 0;
+    let errors = 0;
+    try {
+      for (let index = 0; index < pending.length; index++) {
+        const bookmark = pending[index];
+        setMediaStatus(
+          `Checking ${index + 1} of ${pending.length}… saved ${downloaded} file${downloaded === 1 ? '' : 's'}.`
+        );
+        try {
+          const result = await bookmarkApi.fetchBookmarkMedia(bookmark.id);
+          downloaded += result.downloaded;
+          failed += result.failed;
+          if (result.unavailable === 'not_found') notFound += 1;
+          if (result.unavailable === 'private') privatePosts += 1;
+          setAllBookmarks((prev) =>
+            prev.map((item) =>
+              item.id === bookmark.id
+                ? { ...item, media: result.media, mediaResolvedAt: new Date().toISOString() }
+                : item
+            )
+          );
+        } catch {
+          errors += 1;
+        }
+      }
+      const notes = [
+        failed > 0 ? `${failed} file${failed === 1 ? '' : 's'} failed.` : '',
+        notFound > 0 ? `${notFound} post${notFound === 1 ? ' is' : 's are'} no longer available.` : '',
+        privatePosts > 0 ? `${privatePosts} post${privatePosts === 1 ? ' is' : 's are'} private.` : '',
+        errors > 0 ? `${errors} bookmark${errors === 1 ? '' : 's'} could not be checked.` : '',
+      ].filter(Boolean);
+      setMediaStatus(
+        `Checked ${pending.length} bookmark${pending.length === 1 ? '' : 's'} and saved ${downloaded} file${downloaded === 1 ? '' : 's'}.${notes.length > 0 ? ` ${notes.join(' ')}` : ''}`
+      );
+    } finally {
+      setIsFetchingMedia(false);
     }
   };
 
@@ -507,6 +575,14 @@ export default function Dashboard() {
               </div>
             )}
             <button
+              type="button"
+              onClick={() => void handleFetchMissingMedia()}
+              disabled={isFetchingMedia}
+              className="px-4 py-2 bg-amber-600 text-white rounded-lg hover:bg-amber-700 transition-colors font-medium shadow-xs disabled:opacity-50"
+            >
+              {isFetchingMedia ? 'Fetching media...' : 'Fetch X media'}
+            </button>
+            <button
               onClick={() => navigate('/tags')}
               className="px-4 py-2 bg-slate-600 text-white rounded-lg hover:bg-slate-700 transition-colors font-medium shadow-xs"
             >
@@ -655,6 +731,12 @@ export default function Dashboard() {
           </div>
         )}
 
+        {mediaStatus && (
+          <div className="mb-6 p-4 bg-emerald-50 border border-emerald-300 text-emerald-800 rounded-lg">
+            {mediaStatus}
+          </div>
+        )}
+
         {/* Bookmarks List Header with Sort Buttons */}
         <div className="flex items-center justify-between mb-4 flex-wrap gap-4">
           <div>
@@ -743,6 +825,7 @@ export default function Dashboard() {
           onTagAdded={handleTagAdded}
           onTagRemoved={handleTagRemoved}
           onBookmarkDeleted={handleBookmarkDeleted}
+          onMediaUpdated={handleMediaUpdated}
           allTags={tags}
         />
 

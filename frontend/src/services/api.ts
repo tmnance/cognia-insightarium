@@ -17,6 +17,20 @@ export interface Tag {
   bookmarkCount?: number;
 }
 
+export interface BookmarkMedia {
+  id: string;
+  kind: 'photo' | 'gif' | 'video';
+  position: number;
+  status: 'pending' | 'stored' | 'failed';
+  mimeType: string | null;
+  byteSize: number | null;
+  width: number | null;
+  height: number | null;
+  durationMs: number | null;
+  error: string | null;
+  url: string | null;
+}
+
 export interface Bookmark {
   id: string;
   source: string;
@@ -29,7 +43,9 @@ export interface Bookmark {
   sourceCreatedAt?: string | null;
   firstIngestedAt?: string | null;
   lastIngestedAt?: string | null;
+  mediaResolvedAt?: string | null;
   tags?: Tag[];
+  media?: BookmarkMedia[];
 }
 
 export interface ApiResponse<T> {
@@ -90,6 +106,53 @@ export const bookmarkApi = {
     return response.data.bookmark;
   },
 
+  fetchBookmarkMedia: async (
+    bookmarkId: string
+  ): Promise<{ media: BookmarkMedia[]; downloaded: number; failed: number; unavailable: 'not_found' | 'private' | null }> => {
+    const response = await api.post<{
+      success: boolean;
+      media?: BookmarkMedia[];
+      downloaded?: number;
+      failed?: number;
+      unavailable?: 'not_found' | 'private' | null;
+      error?: string;
+    }>(`/bookmarks/${bookmarkId}/media/fetch`);
+    if (!response.data.success || !response.data.media) {
+      throw new Error(response.data.error || 'Failed to fetch media');
+    }
+    return {
+      media: response.data.media,
+      downloaded: response.data.downloaded ?? 0,
+      failed: response.data.failed ?? 0,
+      unavailable: response.data.unavailable ?? null,
+    };
+  },
+
+  fetchMissingMedia: async (): Promise<{
+    examined: number;
+    downloaded: number;
+    failed: number;
+    errors: Array<{ bookmarkId: string; error: string }>;
+  }> => {
+    const response = await api.post<{
+      success: boolean;
+      examined: number;
+      downloaded: number;
+      failed: number;
+      errors: Array<{ bookmarkId: string; error: string }>;
+      error?: string;
+    }>('/bookmarks/media/fetch');
+    if (!response.data.success) {
+      throw new Error(response.data.error || 'Failed to fetch media');
+    }
+    return {
+      examined: response.data.examined,
+      downloaded: response.data.downloaded,
+      failed: response.data.failed,
+      errors: response.data.errors ?? [],
+    };
+  },
+
   // Delete bookmark (soft delete)
   delete: async (bookmarkId: string): Promise<void> => {
     const response = await api.delete<ApiResponse<Bookmark>>(`/bookmarks/${bookmarkId}`);
@@ -99,7 +162,7 @@ export const bookmarkApi = {
   },
 
   // Bulk save bookmarks
-  bulkSave: async (items: Array<{ platform: string; url?: string; text?: string; author?: string; timestamp?: string }>): Promise<{ saved: number; failed: number; bookmarks: Bookmark[] }> => {
+  bulkSave: async (items: Array<{ platform: string; url?: string; text?: string; author?: string; timestamp?: string; media?: Array<{ kind: 'photo' | 'gif' | 'video'; remoteUrl?: string | null; posterUrl?: string | null }> }>): Promise<{ saved: number; failed: number; bookmarks: Bookmark[] }> => {
     const response = await api.post<{ success: boolean; saved: number; failed: number; bookmarks: Bookmark[]; errors?: Array<{ item: unknown; error: string }> }>('/bookmarks/bulk', items);
     if (!response.data.success) {
       throw new Error('Failed to save bookmarks');

@@ -102,6 +102,16 @@ function BookmarkItem({ bookmark, isDuplicate, isChanged, changeDetail, isExpand
                 {new Date(bookmark.timestamp).toLocaleDateString()}
               </span>
             )}
+            {mediaLabel(bookmark.media) && (
+              <span className="px-2 py-1 bg-emerald-100 text-emerald-800 text-xs font-semibold rounded-sm">
+                {mediaLabel(bookmark.media)}
+              </span>
+            )}
+            {isDuplicate && (bookmark.media?.length ?? 0) > 0 && (
+              <span className="px-2 py-1 bg-emerald-100 text-emerald-800 text-xs font-semibold rounded-sm">
+                Media to save
+              </span>
+            )}
           </div>
 
           {bookmark.url && (
@@ -187,12 +197,30 @@ function BookmarkItem({ bookmark, isDuplicate, isChanged, changeDetail, isExpand
   );
 }
 
+interface SaveMedia {
+  kind: 'photo' | 'gif' | 'video';
+  remoteUrl?: string | null;
+  posterUrl?: string | null;
+}
+
 interface SaveBookmark {
   platform: string;
   url: string;
   author?: string;
   text?: string;
   timestamp?: string;
+  media?: SaveMedia[];
+}
+
+function mediaLabel(media: SaveMedia[] | undefined): string | null {
+  if (!media || media.length === 0) return null;
+  const counts = { photo: 0, gif: 0, video: 0 };
+  for (const item of media) counts[item.kind] += 1;
+  const parts: string[] = [];
+  if (counts.photo > 0) parts.push(`${counts.photo} photo${counts.photo === 1 ? '' : 's'}`);
+  if (counts.gif > 0) parts.push(`${counts.gif} GIF${counts.gif === 1 ? '' : 's'}`);
+  if (counts.video > 0) parts.push(`${counts.video} video${counts.video === 1 ? '' : 's'}`);
+  return parts.join(', ');
 }
 
 interface PostMessageData {
@@ -260,7 +288,7 @@ export default function Save() {
         }
 
         // Validate bookmarks have required fields
-        const validBookmarks = data.bookmarksToSave.filter((bookmark: SaveBookmark) => bookmark && (bookmark.url || bookmark.text));
+        const validBookmarks = data.bookmarksToSave.filter((bookmark: SaveBookmark) => bookmark && (bookmark.url || bookmark.text || (bookmark.media && bookmark.media.length > 0)));
 
         if (validBookmarks.length === 0) {
           setError('No valid bookmarks found. Bookmarks must have at least a "url" or "text" field.');
@@ -301,9 +329,10 @@ export default function Save() {
   }, []);
 
   const handleSaveAll = async () => {
-    // Save new bookmarks and changed bookmarks (exclude true duplicates)
+    // Save new and changed bookmarks. Unchanged bookmarks are still saved when they carry media,
+    // so a re-sync can attach files without rewriting the caption.
     const bookmarksToSave = bookmarks
-      .filter((_, index) => !duplicateIndices.has(index))
+      .filter((bookmark, index) => !duplicateIndices.has(index) || (bookmark.media?.length ?? 0) > 0)
       .map((bookmark) => ({
         ...bookmark,
         author: normalizeAuthor(bookmark.author),
@@ -345,7 +374,17 @@ export default function Save() {
   const newBookmarksCount = bookmarks.length - duplicateIndices.size - changedIndices.size;
   const changedBookmarksCount = changedIndices.size;
   const duplicateBookmarksCount = duplicateIndices.size;
-  const bookmarksToSaveCount = newBookmarksCount + changedBookmarksCount;
+  const mediaOnlyCount = bookmarks.filter((bookmark, index) => duplicateIndices.has(index) && (bookmark.media?.length ?? 0) > 0).length;
+  const bookmarksToSaveCount = newBookmarksCount + changedBookmarksCount + mediaOnlyCount;
+  const saveLabel = () => {
+    if (isSaving) return 'Saving...';
+    if (bookmarksToSaveCount === 0) return 'No Bookmarks to Save';
+    const parts: string[] = [];
+    if (newBookmarksCount > 0) parts.push(`${newBookmarksCount} New`);
+    if (changedBookmarksCount > 0) parts.push(`${changedBookmarksCount} Updated`);
+    if (mediaOnlyCount > 0) parts.push(`${mediaOnlyCount} Media`);
+    return `Save ${parts.join(' + ')}`;
+  };
 
   return (
     <div className="min-h-screen bg-gray-50">
@@ -393,6 +432,11 @@ export default function Save() {
                     <span className="font-semibold">{duplicateBookmarksCount}</span> duplicate{duplicateBookmarksCount > 1 ? 's' : ''}
                   </span>
                 )}
+                {mediaOnlyCount > 0 && (
+                  <span className="text-emerald-700">
+                    <span className="font-semibold">{mediaOnlyCount}</span> with media
+                  </span>
+                )}
               </div>
             </div>
             {bookmarks.length > 0 && (
@@ -401,11 +445,7 @@ export default function Save() {
                 disabled={isSaving || bookmarksToSaveCount === 0}
                 className="bg-blue-600 text-white px-6 py-2 rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
               >
-                {isSaving
-                  ? 'Saving...'
-                  : bookmarksToSaveCount > 0
-                  ? `Save ${newBookmarksCount > 0 ? `${newBookmarksCount} New${changedBookmarksCount > 0 ? ' + ' : ''}` : ''}${changedBookmarksCount > 0 ? `${changedBookmarksCount} Updated` : ''}`
-                  : 'No Bookmarks to Save'}
+                {saveLabel()}
               </button>
             )}
           </div>
@@ -429,7 +469,8 @@ export default function Save() {
     url: "https://x.com/...",
     text: "...",
     author: "@username",
-    timestamp: "2025-01-01T00:00:00.000Z"
+    timestamp: "2025-01-01T00:00:00.000Z",
+    media: [{ kind: "photo", remoteUrl: "https://pbs.twimg.com/media/....jpg?name=orig" }]
   }]
 }, "*");`}
                 </pre>
