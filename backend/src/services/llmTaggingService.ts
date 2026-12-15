@@ -108,6 +108,8 @@ export interface AutoTagResult {
   bookmarkCount: number;
   totalUntaggedCount: number;
   totalBookmarkCount: number;
+  skippedCount: number;
+  notice?: string;
 }
 
 /**
@@ -122,6 +124,18 @@ export async function autoTagBookmarks(limit: number = 20): Promise<AutoTagResul
   }
 
   const promptResult = await generateTaggingPrompt(limit);
+  if (promptResult.bookmarkCount === 0) {
+    return {
+      processed: 0,
+      tagged: 0,
+      details: [],
+      bookmarkCount: 0,
+      totalUntaggedCount: promptResult.totalUntaggedCount,
+      totalBookmarkCount: promptResult.totalBookmarkCount,
+      skippedCount: promptResult.skippedCount,
+      notice: promptResult.notice,
+    };
+  }
 
   const llmResponse = await chatCompletion(
     [{ role: 'user', content: promptResult.prompt }],
@@ -146,5 +160,7 @@ export async function autoTagBookmarks(limit: number = 20): Promise<AutoTagResul
     bookmarkCount: promptResult.bookmarkCount,
     totalUntaggedCount: promptResult.totalUntaggedCount,
     totalBookmarkCount: promptResult.totalBookmarkCount,
+    skippedCount: promptResult.skippedCount,
+    notice: promptResult.notice,
   };
 }

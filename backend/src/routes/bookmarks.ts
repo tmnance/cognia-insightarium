@@ -756,6 +756,8 @@ router.get('/llm-tagging/prompt', async (req: Request, res: Response) => {
       remainingCount: result.remainingCount,
       totalUntaggedCount: result.totalUntaggedCount,
       totalBookmarkCount: result.totalBookmarkCount,
+      skippedCount: result.skippedCount,
+      notice: result.notice,
     });
   } catch (error) {
     // Handle the case where there are no untagged bookmarks
@@ -885,6 +887,8 @@ router.post('/llm-tagging/auto', async (req: Request, res: Response) => {
       bookmarkCount: result.bookmarkCount,
       totalUntaggedCount: result.totalUntaggedCount,
       totalBookmarkCount: result.totalBookmarkCount,
+      skippedCount: result.skippedCount,
+      notice: result.notice,
     });
   } catch (error) {
     logger.error('Error auto-tagging bookmarks', error);

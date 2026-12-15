@@ -4,7 +4,7 @@ import { prisma } from '../db/prismaClient';
 import { serializeBookmarkMedia, SerializedBookmarkMedia } from '../serializers/bookmarkMediaSerializer';
 import { logger } from '../utils/logger';
 import { getStoredMediaFile, MediaRequestError } from './bookmarkMediaService';
-import { chatCompletion, isLLMConfigured } from './llmService';
+import { chatCompletion, visionLlmTarget } from './llmService';
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 
@@ -17,10 +17,29 @@ export interface ImageReadingResult {
   media: SerializedBookmarkMedia[];
   read: number;
   failed: number;
+  /** The provider refused the request for lack of credit. Further images were not sent. */
+  blocked: boolean;
+}
+
+export function storedPhotoNeedsReading(item: {
+  kind: string;
+  status: string;
+  text: string | null;
+  byteSize: number | null;
+  storagePath: string | null;
+}): boolean {
+  if (item.kind !== 'photo' || item.status !== 'stored' || !item.storagePath || item.text) return false;
+  return (item.byteSize ?? 0) <= MAX_IMAGE_BYTES;
+}
+
+function visionReadBlocked(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /maximum cost exceeds|in-flight requests|available credits/i.test(message);
 }
 
 export async function readBookmarkImages(bookmarkId: string): Promise<ImageReadingResult> {
-  if (!isLLMConfigured()) {
+  const target = visionLlmTarget();
+  if (!target) {
     throw new MediaRequestError(
       'LLM is not configured. Set LLM_ENABLED, LLM_API_BASE_URL, LLM_MODEL, and LLM_API_KEY.',
       400
@@ -38,8 +57,13 @@ export async function readBookmarkImages(bookmarkId: string): Promise<ImageReadi
 
   let read = 0;
   let failed = 0;
+  let blocked = false;
   const updated: BookmarkMedia[] = [];
   for (const item of bookmark.media) {
+    if (blocked) {
+      updated.push(item);
+      continue;
+    }
     if (item.kind !== 'photo' || item.status !== 'stored' || !item.storagePath || item.text) {
       updated.push(item);
       continue;
@@ -69,7 +93,7 @@ export async function readBookmarkImages(bookmarkId: string): Promise<ImageReadi
             ],
           },
         ],
-        { maxTokens: 4096, temperature: 0.1, timeoutMs: 180_000 }
+        { maxTokens: 4096, temperature: 0.1, timeoutMs: 180_000, target }
       );
       if (!text) {
         failed += 1;
@@ -83,11 +107,13 @@ export async function readBookmarkImages(bookmarkId: string): Promise<ImageReadi
       read += 1;
       updated.push(saved);
     } catch (error) {
-      logger.error('Failed to read bookmark image', { bookmarkId, mediaId: item.id, error });
+      const message = error instanceof Error ? error.message : 'Failed to read bookmark image';
+      logger.error('Failed to read bookmark image', { bookmarkId, mediaId: item.id, message });
       failed += 1;
       updated.push(item);
+      if (visionReadBlocked(error)) blocked = true;
     }
   }
 
-  return { media: updated.map(serializeBookmarkMedia), read, failed };
+  return { media: updated.map(serializeBookmarkMedia), read, failed, blocked };
 }

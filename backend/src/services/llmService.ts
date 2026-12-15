@@ -18,10 +18,17 @@ export interface ChatMessage {
   content: string | ChatContentPart[];
 }
 
+export interface LlmTarget {
+  apiBaseUrl: string;
+  apiKey: string;
+  model: string;
+}
+
 export interface ChatCompletionOptions {
   maxTokens?: number;
   temperature?: number;
   timeoutMs?: number;
+  target?: LlmTarget;
 }
 
 /**
@@ -37,6 +44,20 @@ export function isLLMConfigured(): boolean {
     return true;
   }
   return !!llm.apiKey?.trim();
+}
+
+export function isLlmTargetConfigured(target: LlmTarget): boolean {
+  if (!target.apiBaseUrl?.trim() || !target.model?.trim()) return false;
+  if (target.apiBaseUrl.includes('localhost') || target.apiBaseUrl.includes('127.0.0.1')) return true;
+  return !!target.apiKey?.trim();
+}
+
+/** Image reading uses LLM_VISION_* when that target is configured, and the tagging model otherwise. */
+export function visionLlmTarget(): LlmTarget | null {
+  const { llm } = config;
+  if (isLlmTargetConfigured(llm.vision)) return llm.vision;
+  if (!isLLMConfigured()) return null;
+  return { apiBaseUrl: llm.apiBaseUrl, apiKey: llm.apiKey, model: llm.model };
 }
 
 /**
@@ -62,31 +83,41 @@ export async function chatCompletion(
   options?: ChatCompletionOptions
 ): Promise<string> {
   const { llm } = config;
-  if (!isLLMConfigured()) {
+  const target: LlmTarget = options?.target ?? {
+    apiBaseUrl: llm.apiBaseUrl,
+    apiKey: llm.apiKey,
+    model: llm.model,
+  };
+  if (!options?.target && !isLLMConfigured()) {
+    throw new Error(
+      'LLM is not configured. Set LLM_ENABLED=true, LLM_API_BASE_URL, LLM_MODEL, and LLM_API_KEY in .env'
+    );
+  }
+  if (!isLlmTargetConfigured(target)) {
     throw new Error(
       'LLM is not configured. Set LLM_ENABLED=true, LLM_API_BASE_URL, LLM_MODEL, and LLM_API_KEY in .env'
     );
   }
 
-  const url = `${llm.apiBaseUrl.replace(/\/$/, '')}/chat/completions`;
+  const url = `${target.apiBaseUrl.replace(/\/$/, '')}/chat/completions`;
   const timeoutMs = options?.timeoutMs ?? 120_000;
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
-  if (llm.apiKey) {
-    headers['Authorization'] = `Bearer ${llm.apiKey}`;
+  if (target.apiKey) {
+    headers['Authorization'] = `Bearer ${target.apiKey}`;
   }
 
   const body = {
-    model: llm.model,
+    model: target.model,
     messages,
     max_tokens: options?.maxTokens ?? llm.maxTokens,
     temperature: options?.temperature ?? llm.temperature,
   };
 
   logger.info('Calling LLM chat completion', {
-    model: llm.model,
+    model: target.model,
     messageCount: messages.length,
     timeoutMs,
   });

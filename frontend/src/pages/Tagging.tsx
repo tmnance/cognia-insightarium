@@ -12,6 +12,7 @@ export interface TaggingResultView {
   details: TaggingResultDetail[];
   totalUntaggedCount: number;
   totalBookmarkCount: number;
+  skippedCount: number;
 }
 
 export default function Tagging() {
@@ -84,10 +85,16 @@ export default function Tagging() {
 
       // Check if there are bookmarks to tag
       if (result.bookmarkCount === 0) {
-        setError('No untagged bookmarks found to process. All bookmarks have been reviewed.');
+        setError(result.notice ?? 'No untagged bookmarks found to process. All bookmarks have been reviewed.');
         setPrompt('');
         setBookmarkCount(0);
         return;
+      }
+
+      if (result.skippedCount > 0) {
+        setSuccess(
+          `${result.skippedCount} bookmark${result.skippedCount === 1 ? '' : 's'} left out until their images can be read.`
+        );
       }
 
       scrollToPromptAfterGenerateRef.current = true;
@@ -108,6 +115,10 @@ export default function Tagging() {
       setTaggingResult(null);
 
       const result = await bookmarkApi.tagging.autoTag(limit);
+      if (result.bookmarkCount === 0 && result.notice) {
+        setError(result.notice);
+        return;
+      }
 
       let stats = { totalUntaggedCount: 0, totalBookmarkCount: 0 };
       try {
@@ -128,6 +139,7 @@ export default function Tagging() {
         details: result.details,
         totalUntaggedCount: stats.totalUntaggedCount,
         totalBookmarkCount: stats.totalBookmarkCount,
+        skippedCount: result.skippedCount,
       });
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
@@ -187,6 +199,7 @@ export default function Tagging() {
         details: result.details,
         totalUntaggedCount,
         totalBookmarkCount,
+        skippedCount: 0,
       });
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
@@ -226,6 +239,8 @@ export default function Tagging() {
                 <h1 className="text-4xl font-bold text-gray-900 mb-2">Tagging Results</h1>
                 <p className="text-gray-600">
                   Processed {taggingResult.processed} bookmark{taggingResult.processed !== 1 ? 's' : ''}, added tags to {taggingResult.tagged}.
+                  {taggingResult.skippedCount > 0 &&
+                    ` ${taggingResult.skippedCount} left out until their images can be read.`}
                   {taggingResult.errors && taggingResult.errors.length > 0 && (
                     <span className="text-amber-700 ml-1">
                       {taggingResult.errors.length} error{taggingResult.errors.length !== 1 ? 's' : ''}.
@@ -422,7 +437,7 @@ export default function Tagging() {
               disabled={isGenerating || isAutoTagging}
               className="bg-blue-600 text-white px-6 py-2 rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
             >
-              {isGenerating ? 'Generating...' : 'Generate Prompt'}
+              {isGenerating ? 'Preparing...' : 'Generate Prompt'}
             </button>
             {llmEnabled && (
               <button

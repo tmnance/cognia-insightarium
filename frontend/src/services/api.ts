@@ -372,9 +372,9 @@ export const bookmarkApi = {
       };
     },
     // Generate prompt for LLM tagging
-    generatePrompt: async (limit?: number): Promise<{ prompt: string; bookmarkIds: string[]; bookmarkCount: number; remainingCount: number; totalUntaggedCount: number; totalBookmarkCount: number }> => {
+    generatePrompt: async (limit?: number): Promise<{ prompt: string; bookmarkIds: string[]; bookmarkCount: number; remainingCount: number; totalUntaggedCount: number; totalBookmarkCount: number; skippedCount: number; notice?: string }> => {
       const params = limit ? { limit: limit.toString() } : {};
-      const response = await api.get<{ success: boolean; prompt: string; bookmarkIds: string[]; bookmarkCount: number; remainingCount: number; totalUntaggedCount: number; totalBookmarkCount: number }>('/bookmarks/llm-tagging/prompt', { params });
+      const response = await api.get<{ success: boolean; prompt: string; bookmarkIds: string[]; bookmarkCount: number; remainingCount: number; totalUntaggedCount: number; totalBookmarkCount: number; skippedCount?: number; notice?: string }>('/bookmarks/llm-tagging/prompt', { params });
       return {
         prompt: response.data.prompt,
         bookmarkIds: response.data.bookmarkIds,
@@ -382,6 +382,8 @@ export const bookmarkApi = {
         remainingCount: response.data.remainingCount,
         totalUntaggedCount: response.data.totalUntaggedCount,
         totalBookmarkCount: response.data.totalBookmarkCount,
+        skippedCount: response.data.skippedCount ?? 0,
+        notice: response.data.notice,
       };
     },
     // Apply tags from LLM response
@@ -416,6 +418,8 @@ export const bookmarkApi = {
       bookmarkCount: number;
       totalUntaggedCount: number;
       totalBookmarkCount: number;
+      skippedCount: number;
+      notice?: string;
       errors?: Array<{ bookmarkId: string; error: string }>;
       details: TaggingResultDetail[];
     }> => {
@@ -426,6 +430,8 @@ export const bookmarkApi = {
         bookmarkCount: number;
         totalUntaggedCount: number;
         totalBookmarkCount: number;
+        skippedCount?: number;
+        notice?: string;
         errors?: Array<{ bookmarkId: string; error: string }>;
         details: TaggingResultDetail[];
       }>('/bookmarks/llm-tagging/auto', { limit: limit ?? 20 });
@@ -435,6 +441,8 @@ export const bookmarkApi = {
         bookmarkCount: response.data.bookmarkCount,
         totalUntaggedCount: response.data.totalUntaggedCount,
         totalBookmarkCount: response.data.totalBookmarkCount,
+        skippedCount: response.data.skippedCount ?? 0,
+        notice: response.data.notice,
         errors: response.data.errors,
         details: response.data.details ?? [],
       };

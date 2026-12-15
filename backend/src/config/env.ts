@@ -17,6 +17,12 @@ export const config = {
     model: process.env.LLM_MODEL || '',
     maxTokens: parseInt(process.env.LLM_MAX_TOKENS || '4096', 10),
     temperature: parseFloat(process.env.LLM_TEMPERATURE || '0.1'),
+    // Image reading. When unset, readings use the tagging model above.
+    vision: {
+      apiBaseUrl: (process.env.LLM_VISION_API_BASE_URL || '').replace(/\/$/, ''),
+      apiKey: process.env.LLM_VISION_API_KEY || '',
+      model: process.env.LLM_VISION_MODEL || '',
+    },
   },
 };
 

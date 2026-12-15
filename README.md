@@ -243,6 +243,14 @@ LLM_API_BASE_URL=http://localhost:11434/v1
 LLM_MODEL=llama3.2
 ```
 
+Image readings use a separate OpenAI-compatible model when these are set. Tagging stays on `LLM_MODEL`. When they are unset, readings use the tagging model.
+
+```env
+LLM_VISION_API_BASE_URL=https://api.x.ai/v1
+LLM_VISION_API_KEY=your-xai-key
+LLM_VISION_MODEL=grok-4.7
+```
+
 ## API Endpoints
 
 - `GET /api/bookmarks` - Get all bookmarks (supports `?source=` and `?tags=` filters)
