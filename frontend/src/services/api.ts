@@ -65,6 +65,9 @@ export interface Bookmark {
   tags?: Tag[];
   media?: BookmarkMedia[];
   references?: BookmarkReference[];
+  score?: number;
+  snippet?: string | null;
+  matchKind?: 'caption' | 'author' | 'tags' | 'media' | 'quote' | 'link' | 'url';
 }
 
 export interface ApiResponse<T> {
@@ -97,10 +100,16 @@ export const configApi = {
 
 export const bookmarkApi = {
   // Get all bookmarks
-  getAll: async (source?: string, tags?: string[]): Promise<Bookmark[]> => {
+  getAll: async (
+    source?: string,
+    tags?: string[],
+    options?: { q?: string; untagged?: boolean }
+  ): Promise<Bookmark[]> => {
     const params: Record<string, string> = {};
     if (source) params.source = source;
     if (tags && tags.length > 0) params.tags = tags.join(',');
+    if (options?.q) params.q = options.q;
+    if (options?.untagged) params.untagged = 'true';
     const response = await api.get<ApiResponse<Bookmark>>('/bookmarks', { params });
     return response.data.bookmarks || [];
   },

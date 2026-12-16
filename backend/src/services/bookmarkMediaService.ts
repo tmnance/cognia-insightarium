@@ -13,6 +13,7 @@ import {
   SerializedReference,
 } from '../serializers/bookmarkMediaSerializer';
 import { logger } from '../utils/logger';
+import { reindexBookmarkAndReferencersSafely } from './searchIndexService';
 import { BookmarkMediaInput } from '../validators/schemas';
 
 const backendRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -1024,6 +1025,8 @@ export async function fetchBookmarkMedia(
       },
     });
   }
+
+  await reindexBookmarkAndReferencersSafely(bookmarkId);
 
   return {
     media: updated.map(serializeBookmarkMedia),

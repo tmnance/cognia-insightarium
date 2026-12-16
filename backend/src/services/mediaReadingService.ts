@@ -5,6 +5,7 @@ import { serializeBookmarkMedia, SerializedBookmarkMedia } from '../serializers/
 import { logger } from '../utils/logger';
 import { getStoredMediaFile, MediaRequestError } from './bookmarkMediaService';
 import { chatCompletion, visionLlmTarget } from './llmService';
+import { reindexBookmarkAndReferencersSafely } from './searchIndexService';
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 
@@ -114,6 +115,8 @@ export async function readBookmarkImages(bookmarkId: string): Promise<ImageReadi
       if (visionReadBlocked(error)) blocked = true;
     }
   }
+
+  if (read > 0) await reindexBookmarkAndReferencersSafely(bookmarkId);
 
   return { media: updated.map(serializeBookmarkMedia), read, failed, blocked };
 }

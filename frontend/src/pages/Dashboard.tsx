@@ -30,6 +30,9 @@ export default function Dashboard() {
 
   // Filtering, sorting, and pagination state
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [explicitDateSort, setExplicitDateSort] = useState(false);
+  const [rankedResults, setRankedResults] = useState(false);
   const [sortField, setSortField] = useState<SortField>('sourceCreatedAt');
   const [sortDirection, setSortDirection] = useState<SortDirection>('desc');
   const [currentPage, setCurrentPage] = useState(1);
@@ -53,6 +56,7 @@ export default function Dashboard() {
     }
     if (sortParam === 'sourceCreatedAt' || sortParam === 'createdAt' || sortParam === 'lastIngestedAt') {
       setSortField(sortParam);
+      setExplicitDateSort(true);
     }
     if (orderParam === 'asc' || orderParam === 'desc') {
       setSortDirection(orderParam);
@@ -127,20 +131,25 @@ export default function Dashboard() {
       setIsLoading(true);
       setError(null);
       const tagSlugs = selectedTags.length > 0 ? selectedTags : undefined;
+      const query = debouncedSearch.trim();
 
       // Fetch filtered bookmarks for display
-      const data = await bookmarkApi.getAll(undefined, tagSlugs);
+      const data = await bookmarkApi.getAll(undefined, tagSlugs, {
+        q: query || undefined,
+        untagged: query ? showUntaggedOnly : undefined,
+      });
       setAllBookmarks(data);
+      setRankedResults(Boolean(query));
 
       // Calculate untagged count efficiently:
-      // - When no tags selected: calculate from current data (already unfiltered)
-      // - When tags selected: fetch unfiltered, calculate count, then discard data
-      if (selectedTags.length === 0) {
+      // - When no tags selected and no search: calculate from current data (already unfiltered)
+      // - Otherwise: fetch unfiltered, calculate count, then discard data
+      if (selectedTags.length === 0 && !query) {
         // When no tags selected, filtered and unfiltered are the same
         const count = data.filter((bookmark) => !bookmark.tags || bookmark.tags.length === 0).length;
         setUntaggedCount(count);
       } else {
-        // When tags are selected, fetch unfiltered only to calculate count
+        // When tags or search are selected, fetch unfiltered only to calculate count
         const unfilteredData = await bookmarkApi.getAll(undefined, undefined);
         const count = unfilteredData.filter((bookmark) => !bookmark.tags || bookmark.tags.length === 0).length;
         setUntaggedCount(count);
@@ -322,6 +331,11 @@ export default function Dashboard() {
   };
 
   useEffect(() => {
+    const timeout = setTimeout(() => setDebouncedSearch(searchQuery), 300);
+    return () => clearTimeout(timeout);
+  }, [searchQuery]);
+
+  useEffect(() => {
     loadTags();
   }, []);
 
@@ -340,11 +354,14 @@ export default function Dashboard() {
   useEffect(() => {
     // Clear pinned bookmarks when tag filters change
     setPinnedBookmarkIds(new Set());
+  }, [selectedTags]);
+
+  useEffect(() => {
     // Only reset page when filters change (not during init from URL), so ?page= in URL is preserved
     const resetPage = hasLoadedBookmarksOnce.current && !isInitializingFromUrl.current;
     loadBookmarks({ resetPage });
     hasLoadedBookmarksOnce.current = true;
-  }, [selectedTags]);
+  }, [selectedTags, debouncedSearch, showUntaggedOnly]);
 
   // Close sync dropdown when clicking outside
   useEffect(() => {
@@ -382,32 +399,9 @@ export default function Dashboard() {
       });
     }
 
-    // Apply text search filter
-    if (searchQuery.trim()) {
-      const query = searchQuery.toLowerCase();
-      filtered = filtered.filter((bookmark) => {
-        const contentMatch = bookmark.content?.toLowerCase().includes(query);
-        const urlMatch = bookmark.url?.toLowerCase().includes(query);
-        const authorMatch = bookmark.author?.toLowerCase().includes(query);
-        const tagMatch = bookmark.tags?.some(
-          (tag) =>
-            tag.name.toLowerCase().includes(query) ||
-            tag.description?.toLowerCase().includes(query)
-        );
-        const mediaMatch = bookmark.media?.some((item) => item.text?.toLowerCase().includes(query));
-        const referenceMatch = bookmark.references?.some(
-          (reference) =>
-            reference.bookmark.content?.toLowerCase().includes(query) ||
-            reference.bookmark.author?.toLowerCase().includes(query) ||
-            reference.bookmark.url?.toLowerCase().includes(query) ||
-            reference.bookmark.media.some((item) => item.text?.toLowerCase().includes(query))
-        );
-        return contentMatch || urlMatch || authorMatch || tagMatch || mediaMatch || referenceMatch;
-      });
-    }
-
-    // Apply sorting
-    if (sortField) {
+    // Apply sorting. A search with no explicit date sort keeps the server's relevance order.
+    const keepServerOrder = rankedResults && !explicitDateSort;
+    if (sortField && !keepServerOrder) {
       filtered.sort((a, b) => {
         let aValue: number;
         let bValue: number;
@@ -440,7 +434,7 @@ export default function Dashboard() {
     }
 
     return filtered;
-  }, [allBookmarks, searchQuery, sortField, sortDirection, showUntaggedOnly, pinnedBookmarkIds]);
+  }, [allBookmarks, sortField, sortDirection, showUntaggedOnly, pinnedBookmarkIds, rankedResults, explicitDateSort, selectedTags]);
 
 
   // Pagination
@@ -493,11 +487,11 @@ export default function Dashboard() {
   };
 
   const handleSort = (field: SortField) => {
-    if (sortField === field) {
-      // Toggle direction if same field
+    const showingRelevance = Boolean(searchQuery.trim()) && !explicitDateSort;
+    setExplicitDateSort(true);
+    if (!showingRelevance && sortField === field) {
       setSortDirection(sortDirection === 'asc' ? 'desc' : 'asc');
     } else {
-      // New field, default to desc
       setSortField(field);
       setSortDirection('desc');
     }
@@ -507,7 +501,8 @@ export default function Dashboard() {
   const hasActiveFilters = searchQuery.trim() || selectedTags.length > 0 || showUntaggedOnly;
 
   const SortButton = ({ field, label }: { field: SortField; label: string }) => {
-    const isActive = sortField === field;
+    const showingRelevance = Boolean(searchQuery.trim()) && !explicitDateSort;
+    const isActive = !showingRelevance && sortField === field;
     return (
       <button
         onClick={() => handleSort(field)}
@@ -623,7 +618,7 @@ export default function Dashboard() {
                 setSearchQuery(e.target.value);
                 setCurrentPage(1);
               }}
-              placeholder="Search bookmarks by content, URL, author, or tags..."
+              placeholder="Search bookmarks, media, quotes, authors, or tags..."
               className="w-full px-4 py-2 pl-10 pr-10 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
             />
             {searchQuery ? (
@@ -779,6 +774,22 @@ export default function Dashboard() {
           {/* Sort Buttons */}
           <div className="flex items-center gap-2 flex-wrap">
             <span className="text-sm text-gray-600 font-medium">Sort by:</span>
+            {searchQuery.trim() && (
+              <button
+                type="button"
+                onClick={() => {
+                  setExplicitDateSort(false);
+                  setCurrentPage(1);
+                }}
+                className={`px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${
+                  !explicitDateSort
+                    ? 'bg-blue-600 text-white'
+                    : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                }`}
+              >
+                Relevance
+              </button>
+            )}
             <SortButton field="sourceCreatedAt" label="Posted" />
             <SortButton field="createdAt" label="Added" />
             <SortButton field="lastIngestedAt" label="Updated" />

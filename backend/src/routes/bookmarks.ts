@@ -21,7 +21,9 @@ import {
   upsertBookmarkMedia,
 } from '../services/bookmarkMediaService';
 import { readBookmarkImages } from '../services/mediaReadingService';
-import { serializeBookmarkMedia, serializeBookmarkReference } from '../serializers/bookmarkMediaSerializer';
+import { bookmarkListInclude, serializeBookmark } from '../serializers/bookmarkSerializer';
+import { searchBookmarks } from '../services/searchService';
+import { reindexBookmarkAndReferencersSafely } from '../services/searchIndexService';
 import { bookmarkMediaListSchema, bookmarkReferenceListSchema } from '../validators/schemas';
 
 const router = express.Router();
@@ -276,7 +278,7 @@ router.post('/bulk', async (req: Request, res: Response) => {
             content: incomingText ?? (existing.content ? undefined : null),
             sourceCreatedAt: sourceCreatedAt || undefined,
             author: author ?? undefined,
-          });
+          }, { reindex: false });
           if (!existing.savedDirectly) {
             bookmark = await prisma.bookmark.update({
               where: { id: bookmark.id },
@@ -291,7 +293,7 @@ router.post('/bulk', async (req: Request, res: Response) => {
             content: item.text || null,
             sourceCreatedAt,
             author,
-          });
+          }, { reindex: false });
         }
 
         if (source === 'x' && !bookmark.deletedAt) {
@@ -304,6 +306,8 @@ router.post('/bulk', async (req: Request, res: Response) => {
             await linkIncomingReferences(bookmark.id, bookmark.externalId, references);
           }
         }
+
+        if (!bookmark.deletedAt) await reindexBookmarkAndReferencersSafely(bookmark.id);
 
         savedBookmarks.push(bookmark);
       } catch (error) {
@@ -445,25 +449,31 @@ router.get('/:id/media/:mediaId/file', async (req: Request, res: Response) => {
  */
 router.get('/', async (req: Request, res: Response) => {
   try {
-    const { source, tags } = req.query;
+    const { source, tags, q, untagged } = req.query;
+    const query = typeof q === 'string' ? q.trim() : '';
+    const untaggedOnly = untagged === 'true' || untagged === '1';
+    const tagSlugs = tags
+      ? (tags as string).split(',').map((tag) => tag.trim()).filter(Boolean)
+      : undefined;
 
     const where: {
       source?: string;
       savedDirectly: true;
-      tags?: { some: { tag: { slug: { in: string[] } } } };
+      tags?: { some: { tag: { slug: { in: string[] } } } } | { none: Record<string, never> };
       deletedAt?: null;
+      id?: { in: string[] };
     } = {
       deletedAt: null,
       savedDirectly: true,
     };
 
-    if (source) {
-      where.source = source as string;
+    if (source && typeof source === 'string') {
+      where.source = source;
     }
 
-    // Filter by tags if provided (comma-separated list of tag slugs)
-    if (tags) {
-      const tagSlugs = (tags as string).split(',').map(t => t.trim());
+    if (!query && untaggedOnly) {
+      where.tags = { none: {} };
+    } else if (tagSlugs && tagSlugs.length > 0) {
       where.tags = {
         some: {
           tag: {
@@ -475,47 +485,37 @@ router.get('/', async (req: Request, res: Response) => {
       };
     }
 
+    let searchOrder: Awaited<ReturnType<typeof searchBookmarks>> | null = null;
+    if (query) {
+      searchOrder = await searchBookmarks(query, {
+        source: typeof source === 'string' ? source : undefined,
+        tagSlugs: untaggedOnly ? undefined : tagSlugs,
+        untagged: untaggedOnly,
+      });
+      where.id = { in: searchOrder.map((hit) => hit.bookmarkId) };
+      if (searchOrder.length === 0) {
+        return res.json({ success: true, count: 0, bookmarks: [] });
+      }
+    }
+
     const bookmarks = await prisma.bookmark.findMany({
       where,
-      include: {
-        tags: {
-          include: {
-            tag: true,
-          },
-        },
-        media: {
-          orderBy: { position: 'asc' },
-        },
-        referencesFrom: {
-          where: { toBookmark: { deletedAt: null } },
-          orderBy: { createdAt: 'asc' },
-          include: {
-            toBookmark: {
-              include: { media: { orderBy: { position: 'asc' } } },
-            },
-          },
-        },
-      },
+      include: bookmarkListInclude,
       orderBy: {
         createdAt: 'desc',
       },
     });
 
-    // Transform to include tags in a simpler format
-    const bookmarksWithTags = bookmarks.map(bookmark => {
-      const { referencesFrom, ...rest } = bookmark;
-      return {
-        ...rest,
-        tags: bookmark.tags.map(bt => ({
-          ...bt.tag,
-          autoTagged: bt.autoTagged,
-        })),
-        media: bookmark.media.map(serializeBookmarkMedia),
-        references: referencesFrom
-          .map(ref => serializeBookmarkReference(ref.kind, ref.toBookmark))
-          .sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'quote' ? -1 : 1)),
-      };
-    });
+    const byId = new Map(searchOrder?.map((hit) => [hit.bookmarkId, hit]) ?? []);
+    const ordered = searchOrder
+      ? searchOrder
+          .map((hit) => bookmarks.find((bookmark) => bookmark.id === hit.bookmarkId))
+          .filter((bookmark): bookmark is NonNullable<typeof bookmark> => Boolean(bookmark))
+      : bookmarks;
+
+    const bookmarksWithTags = ordered.map((bookmark) =>
+      serializeBookmark(bookmark, byId.get(bookmark.id))
+    );
 
     return res.json({
       success: true,
@@ -563,6 +563,8 @@ router.delete('/:id', async (req: Request, res: Response) => {
         deletedAt: new Date(),
       },
     });
+
+    await reindexBookmarkAndReferencersSafely(id);
 
     logger.info('Soft deleted bookmark', { id });
 

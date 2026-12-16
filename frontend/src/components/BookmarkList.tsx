@@ -1,6 +1,25 @@
 import { useState, useRef, useEffect, type ReactNode } from 'react';
 import { Bookmark, BookmarkMedia, BookmarkReference, Tag, bookmarkApi } from '../services/api';
 
+function matchKindLabel(kind: Bookmark['matchKind']): string {
+  switch (kind) {
+    case 'author':
+      return 'Author';
+    case 'tags':
+      return 'Tags';
+    case 'media':
+      return 'Media';
+    case 'quote':
+      return 'Quoted post';
+    case 'link':
+      return 'Linked post';
+    case 'url':
+      return 'URL';
+    default:
+      return 'Caption';
+  }
+}
+
 interface BookmarkListProps {
   bookmarks: Bookmark[];
   isLoading?: boolean;
@@ -512,6 +531,13 @@ function BookmarkItem({
         >
           {bookmark.url}
         </a>
+      )}
+
+      {bookmark.snippet && (
+        <p className="mt-3 rounded-md bg-gray-50 px-3 py-2 text-sm text-gray-700">
+          <span className="font-medium text-gray-500">{matchKindLabel(bookmark.matchKind)}: </span>
+          {bookmark.snippet}
+        </p>
       )}
 
       {bookmark.content && (

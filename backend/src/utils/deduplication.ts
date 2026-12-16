@@ -1,6 +1,10 @@
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../db/prismaClient';
 import { logger } from './logger';
+import {
+  reindexBookmarkAndReferencersSafely,
+  reindexBookmarkSafely,
+} from '../services/searchIndexService';
 
 export interface BookmarkData {
   source: string;
@@ -72,7 +76,11 @@ export function isDeletedAuthor(author: string | null | undefined): boolean {
  * Update an existing bookmark with new data
  * Note: Never updates author to [deleted] or @[deleted] (preserves existing author)
  */
-export async function updateBookmark(bookmarkId: string, data: Partial<BookmarkData>) {
+export async function updateBookmark(
+  bookmarkId: string,
+  data: Partial<BookmarkData>,
+  options?: { reindex?: boolean }
+) {
   const now = new Date();
   const sourceCreatedAt = data.sourceCreatedAt
     ? typeof data.sourceCreatedAt === 'string'
@@ -100,6 +108,8 @@ export async function updateBookmark(bookmarkId: string, data: Partial<BookmarkD
     data: updateData,
   });
 
+  if (options?.reindex !== false) await reindexBookmarkAndReferencersSafely(bookmarkId);
+
   logger.info('Updated bookmark', { id: bookmarkId });
   return updated;
 }
@@ -109,7 +119,7 @@ export async function updateBookmark(bookmarkId: string, data: Partial<BookmarkD
  * Returns the created or existing bookmark
  * Updates lastIngestedAt if bookmark exists
  */
-export async function createBookmarkIfNotExists(data: BookmarkData) {
+export async function createBookmarkIfNotExists(data: BookmarkData, options?: { reindex?: boolean }) {
   const existing = await findExistingBookmark(data);
   const now = new Date();
   const sourceCreatedAt = data.sourceCreatedAt
@@ -142,6 +152,8 @@ export async function createBookmarkIfNotExists(data: BookmarkData) {
       data: updateData,
     });
 
+    if (options?.reindex !== false) await reindexBookmarkSafely(updated.id);
+
     logger.info('Bookmark already exists, updated lastIngestedAt', {
       id: existing.id,
       source: data.source,
@@ -164,6 +176,7 @@ export async function createBookmarkIfNotExists(data: BookmarkData) {
     });
 
     logger.info('Created new bookmark', { id: bookmark.id, source: data.source });
+    if (options?.reindex !== false) await reindexBookmarkSafely(bookmark.id);
 
     return bookmark;
   } catch (error) {

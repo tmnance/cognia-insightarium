@@ -46,6 +46,7 @@ lerna-debug.log*
 backups/*.dump
 backups/*.sql
 backups/*.sql.gz
+backups/*.tar.gz
 
 # Build outputs
 *.tsbuildinfo

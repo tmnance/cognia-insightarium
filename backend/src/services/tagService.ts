@@ -7,6 +7,7 @@
 import { Tag } from '@prisma/client';
 import { prisma } from '../db/prismaClient';
 import { logger } from '../utils/logger';
+import { reindexBookmarksSafely } from './searchIndexService';
 import { getAllDefaultTagDefinitions } from './tagDefinitions';
 
 export interface TagWithCount {
@@ -236,6 +237,8 @@ export async function addTagToBookmark(
       autoTagged,
     });
 
+    await reindexBookmarksSafely([bookmarkId]);
+
     return bookmarkTag;
   } catch (error) {
     logger.error('Error adding tag to bookmark', { error, bookmarkId, tagId });
@@ -279,6 +282,8 @@ export async function addTagToBookmarks(
       tagId,
     });
 
+    await reindexBookmarksSafely(bookmarkIdsToUpdate);
+
     return bookmarkIdsToUpdate.length;
   } catch (error) {
     logger.error('Error adding tag to bookmarks', { error, bookmarkIds, tagId });
@@ -303,6 +308,8 @@ export async function removeTagFromBookmark(bookmarkId: string, tagId: string) {
       tagId,
       deleted: deleted.count > 0,
     });
+
+    if (deleted.count > 0) await reindexBookmarksSafely([bookmarkId]);
 
     return deleted.count > 0;
   } catch (error) {
@@ -418,6 +425,16 @@ export async function updateTag(
       },
     });
 
+    const nameChanged = name !== undefined && name !== tag.name;
+    const descriptionChanged = description !== undefined && description !== tag.description;
+    if (nameChanged || descriptionChanged) {
+      const links = await prisma.bookmarkTag.findMany({
+        where: { tagId: id },
+        select: { bookmarkId: true },
+      });
+      await reindexBookmarksSafely(links.map((link) => link.bookmarkId));
+    }
+
     logger.info('Updated tag', { id, name: updated.name, slug: updated.slug });
     return updated;
   } catch (error) {
@@ -439,15 +456,18 @@ export async function deleteTag(id: string) {
       throw new Error('Tag not found');
     }
 
-    // Get count of bookmarks with this tag before deletion
-    const bookmarkCount = await prisma.bookmarkTag.count({
+    const links = await prisma.bookmarkTag.findMany({
       where: { tagId: id },
+      select: { bookmarkId: true },
     });
+    const bookmarkCount = links.length;
 
     // Delete the tag (cascade will remove bookmark-tag relationships)
     await prisma.tag.delete({
       where: { id },
     });
+
+    await reindexBookmarksSafely(links.map((link) => link.bookmarkId));
 
     logger.info('Deleted tag', { id, name: tag.name, bookmarkCount });
     return bookmarkCount;
