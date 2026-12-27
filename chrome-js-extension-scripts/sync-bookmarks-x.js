@@ -82,7 +82,11 @@
     const consumedPhotos = new Set();
 
     const isOwnAttachment = (el) => {
-      if (el.closest('article[role="article"]') !== item) return false;
+      if (!item.contains(el)) return false;
+      const ownerArticle = el.closest('article');
+      if (ownerArticle && ownerArticle !== item) return false;
+      const quoteFrame = el.closest('[data-testid="quoteTweet"], [data-slot="embedded-tweet-frame"]');
+      if (quoteFrame && item.contains(quoteFrame) && !quoteFrame.contains(item)) return false;
       if (el.closest('[data-testid="card.wrapper"]')) return false;
       if (el.closest('[data-testid="article-cover-image"]')) return false;
       return true;

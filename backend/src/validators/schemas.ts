@@ -47,4 +47,9 @@ export const bookmarkReferenceInputSchema = z.object({
 
 export const bookmarkReferenceListSchema = z.array(bookmarkReferenceInputSchema).max(8);
 
+export const bookmarkMediaReadingSchema = z.object({
+  text: z.string().trim().min(1, 'Reading text is required').max(50_000, 'Reading text is too long'),
+});
+
 export type BookmarkMediaInput = z.infer<typeof bookmarkMediaInputSchema>;
+export type BookmarkMediaReadingInput = z.infer<typeof bookmarkMediaReadingSchema>;

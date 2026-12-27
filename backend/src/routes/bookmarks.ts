@@ -20,11 +20,15 @@ import {
   MediaRequestError,
   upsertBookmarkMedia,
 } from '../services/bookmarkMediaService';
-import { readBookmarkImages } from '../services/mediaReadingService';
+import { readBookmarkImages, saveBookmarkMediaReading } from '../services/mediaReadingService';
 import { bookmarkListInclude, serializeBookmark } from '../serializers/bookmarkSerializer';
 import { searchBookmarks } from '../services/searchService';
 import { reindexBookmarkAndReferencersSafely } from '../services/searchIndexService';
-import { bookmarkMediaListSchema, bookmarkReferenceListSchema } from '../validators/schemas';
+import {
+  bookmarkMediaListSchema,
+  bookmarkMediaReadingSchema,
+  bookmarkReferenceListSchema,
+} from '../validators/schemas';
 
 const router = express.Router();
 
@@ -421,6 +425,26 @@ router.post('/:id/media/read', async (req: Request, res: Response) => {
     return res.json({ success: true, media: result.media, read: result.read, failed: result.failed });
   } catch (error) {
     return sendMediaError(res, error, 'Failed to read images');
+  }
+});
+
+/**
+ * POST /api/bookmarks/:id/media/:mediaId/reading
+ * Store a transcript produced outside the configured vision model.
+ */
+router.post('/:id/media/:mediaId/reading', async (req: Request, res: Response) => {
+  try {
+    const parsed = bookmarkMediaReadingSchema.safeParse(req.body);
+    if (!parsed.success) {
+      const first = parsed.error.flatten().fieldErrors;
+      const message = Object.values(first).flat().join(' ') || 'Validation failed';
+      return res.status(400).json({ success: false, error: message });
+    }
+
+    const media = await saveBookmarkMediaReading(req.params.id, req.params.mediaId, parsed.data.text);
+    return res.json({ success: true, media });
+  } catch (error) {
+    return sendMediaError(res, error, 'Failed to save image reading');
   }
 });
 

@@ -452,6 +452,16 @@ async function fileExists(storagePath: string): Promise<boolean> {
   }
 }
 
+/** Drop media the status lookup did not confirm, including URL-less placeholders. */
+async function dropUnconfirmedMedia(bookmarkId: string, keepKeys: Set<string>): Promise<void> {
+  const existing = await prisma.bookmarkMedia.findMany({ where: { bookmarkId } });
+  for (const row of existing) {
+    if (keepKeys.has(row.externalKey)) continue;
+    if (row.storagePath) await removeStoredFile(row.storagePath);
+    await prisma.bookmarkMedia.delete({ where: { id: row.id } });
+  }
+}
+
 async function upsertNormalized(bookmarkId: string, items: NormalizedMedia[]): Promise<void> {
   for (const item of items) {
     const existing = await prisma.bookmarkMedia.findUnique({
@@ -968,14 +978,15 @@ export async function fetchBookmarkMedia(
     try {
       const resolved = await resolveStatus(bookmark);
       statusRefs = mergeStatusRefs(resolved.refs, statusRefs);
-      if (needsResolve && resolved.media.length > 0) {
+      if (needsResolve) {
         for (const item of resolved.media) {
           candidatesByKey.set(item.externalKey, item.candidateUrls);
           if (item.subtitlePlaylists.length > 0) subtitlesByKey.set(item.externalKey, item.subtitlePlaylists);
         }
-        await prisma.bookmarkMedia.deleteMany({
-          where: { bookmarkId, remoteUrl: null, status: 'pending' },
-        });
+        await dropUnconfirmedMedia(
+          bookmarkId,
+          new Set(resolved.media.map((item) => item.externalKey))
+        );
         await upsertNormalized(bookmarkId, resolved.media);
         rows = await prisma.bookmarkMedia.findMany({
           where: { bookmarkId },

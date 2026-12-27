@@ -120,3 +120,38 @@ export async function readBookmarkImages(bookmarkId: string): Promise<ImageReadi
 
   return { media: updated.map(serializeBookmarkMedia), read, failed, blocked };
 }
+
+/**
+ * Store a transcript that was produced outside the vision model.
+ * Existing text is left unchanged so a retry cannot overwrite a reading.
+ */
+export async function saveBookmarkMediaReading(
+  bookmarkId: string,
+  mediaId: string,
+  text: string
+): Promise<SerializedBookmarkMedia> {
+  const bookmark = await prisma.bookmark.findUnique({
+    where: { id: bookmarkId },
+    select: { id: true, deletedAt: true },
+  });
+  if (!bookmark || bookmark.deletedAt) throw new MediaRequestError('Bookmark not found', 404);
+
+  const media = await prisma.bookmarkMedia.findFirst({
+    where: { id: mediaId, bookmarkId },
+  });
+  if (!media) throw new MediaRequestError('Media not found', 404);
+  if (media.kind !== 'photo' || media.status !== 'stored' || !media.storagePath) {
+    throw new MediaRequestError('Only stored photos can be given a reading', 400);
+  }
+  if ((media.byteSize ?? 0) > MAX_IMAGE_BYTES) {
+    throw new MediaRequestError('Image is too large to read', 400);
+  }
+  if (media.text) return serializeBookmarkMedia(media);
+
+  const saved = await prisma.bookmarkMedia.update({
+    where: { id: media.id },
+    data: { text: text.slice(0, 50_000), textSource: 'vision' },
+  });
+  await reindexBookmarkAndReferencersSafely(bookmarkId);
+  return serializeBookmarkMedia(saved);
+}
