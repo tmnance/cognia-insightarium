@@ -14,7 +14,8 @@
     "prisma:migrate": "prisma migrate dev",
     "prisma:studio": "prisma studio",
     "backup:db": "node scripts/backup-db.mjs",
-    "search:reindex": "tsx src/scripts/reindexSearch.ts"
+    "search:reindex": "tsx src/scripts/reindexSearch.ts",
+    "media:transcribe": "tsx src/scripts/transcribeVideos.ts"
   },
   "dependencies": {
     "@huggingface/transformers": "^4.3.2",

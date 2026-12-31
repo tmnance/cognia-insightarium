@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Catch-up helper for Cognia Insightarium.
- * Fetches media and prints work queues. Image reading and tagging stay in the agent session.
+ * Fetches media and long text, and prints work queues. Image reading and tagging stay in the agent session.
  */
 
 import fs from 'node:fs/promises';
@@ -16,11 +16,15 @@ const TAG_LIMIT = 20;
 
 const FETCH_TIMEOUT_MS = 30 * 60 * 1000;
 const DEFAULT_TIMEOUT_MS = 60_000;
+const LONG_TEXT_BATCH = 25;
+const THROTTLE_WAIT_MS = 2 * 60 * 1000;
+const THROTTLE_RETRIES = 3;
 
 function usage() {
   return `Usage:
   node .cursor/skills/catch-up-library/scripts/catch-up.mjs status
   node .cursor/skills/catch-up-library/scripts/catch-up.mjs fetch
+  node .cursor/skills/catch-up-library/scripts/catch-up.mjs long-text [--limit 25]
   node .cursor/skills/catch-up-library/scripts/catch-up.mjs pending-reads [--skip-pending-fetch] [--scope untagged|tagged|all]
   node .cursor/skills/catch-up-library/scripts/catch-up.mjs save-reading <bookmarkId> <mediaId> --text-file <path>
   node .cursor/skills/catch-up-library/scripts/catch-up.mjs pending-tags [--limit 20]
@@ -230,6 +234,7 @@ async function cmdStatus() {
     totalBookmarkCount: library.stats.totalBookmarkCount,
     totalUntaggedCount: library.stats.totalUntaggedCount,
     pendingFetchCount: library.bookmarks.filter(needsMediaFetch).length,
+    pendingLongTextCount: library.bookmarks.filter((bookmark) => bookmark.source === 'x' && !bookmark.longTextResolvedAt).length,
     unreadPhotoCount: unread.length,
     untaggedReadyCount: ready.length,
     untaggedBlockedCount: untagged.length - ready.length,
@@ -238,6 +243,42 @@ async function cmdStatus() {
 
 async function cmdFetch() {
   return request('/api/bookmarks/media/fetch', { method: 'POST', timeoutMs: FETCH_TIMEOUT_MS });
+}
+
+/**
+ * Look up full articles and threads in small batches until none are left.
+ * When the lookup service refuses requests, waits and tries again a few times, then stops.
+ * Also stops when a batch makes no progress.
+ */
+async function cmdLongText(args) {
+  const limit = Number.isFinite(args.limit) && args.limit > 0 ? Math.min(args.limit, 500) : LONG_TEXT_BATCH;
+  const total = { examined: 0, articles: 0, threads: 0, none: 0, unavailable: 0, remaining: 0, stopped: null, errors: [] };
+  let previousRemaining = Infinity;
+  let refusals = 0;
+  for (;;) {
+    const batch = await request('/api/bookmarks/long-text/fetch', {
+      method: 'POST',
+      body: { limit },
+      timeoutMs: FETCH_TIMEOUT_MS,
+    });
+    for (const key of ['examined', 'articles', 'threads', 'none', 'unavailable']) total[key] += batch[key] ?? 0;
+    total.errors.push(...(batch.errors ?? []));
+    total.remaining = batch.remaining ?? 0;
+    total.stopped = batch.stopped ?? null;
+    console.error(`long-text: ${total.examined} examined, ${total.articles} articles, ${total.threads} threads, ${total.remaining} remaining`);
+    if (total.remaining === 0) break;
+    if (total.stopped) {
+      refusals += 1;
+      if (refusals > THROTTLE_RETRIES) break;
+      console.error(`long-text: lookups refused, waiting ${THROTTLE_WAIT_MS / 60000} minutes (try ${refusals} of ${THROTTLE_RETRIES})`);
+      await new Promise((resolve) => setTimeout(resolve, THROTTLE_WAIT_MS));
+      continue;
+    }
+    refusals = 0;
+    if (total.remaining >= previousRemaining) break;
+    previousRemaining = total.remaining;
+  }
+  return total;
 }
 
 async function cmdPendingReads(args) {
@@ -319,6 +360,7 @@ async function main() {
   let result;
   if (command === 'status') result = await cmdStatus();
   else if (command === 'fetch') result = await cmdFetch();
+  else if (command === 'long-text') result = await cmdLongText(args);
   else if (command === 'pending-reads') result = await cmdPendingReads(args);
   else if (command === 'save-reading') result = await cmdSaveReading(args);
   else if (command === 'pending-tags') result = await cmdPendingTags(args);

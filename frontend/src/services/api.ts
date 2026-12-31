@@ -30,7 +30,7 @@ export interface BookmarkMedia {
   error: string | null;
   url: string | null;
   text: string | null;
-  textSource: 'vision' | 'subtitles' | null;
+  textSource: 'vision' | 'subtitles' | 'speech' | null;
 }
 
 export interface BookmarkReference {
@@ -41,6 +41,8 @@ export interface BookmarkReference {
     externalId?: string | null;
     url?: string | null;
     content?: string | null;
+    longText?: string | null;
+    longTextSource?: 'article' | 'thread' | null;
     author?: string | null;
     mediaResolvedAt?: string | null;
     unavailable: boolean;
@@ -54,6 +56,10 @@ export interface Bookmark {
   externalId?: string | null;
   url?: string | null;
   content?: string | null;
+  /** Full article, or the whole thread, as Markdown when the saved post is only its opening. */
+  longText?: string | null;
+  longTextSource?: 'article' | 'thread' | null;
+  longTextResolvedAt?: string | null;
   author?: string | null;
   createdAt: string;
   updatedAt: string;
@@ -67,7 +73,7 @@ export interface Bookmark {
   references?: BookmarkReference[];
   score?: number;
   snippet?: string | null;
-  matchKind?: 'caption' | 'author' | 'tags' | 'media' | 'quote' | 'link' | 'url';
+  matchKind?: 'caption' | 'author' | 'tags' | 'longText' | 'media' | 'quote' | 'link' | 'url';
 }
 
 export interface ApiResponse<T> {

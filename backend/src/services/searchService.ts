@@ -5,16 +5,17 @@ import { sanitizeText } from './searchIndexService';
 
 const BM25_LIMIT = 1000;
 const TRIGRAM_LIMIT = 200;
-// Caption, then the tag name, then the author, then quoted text, media, and linked text.
+// Caption, then the tag name, then the author, then the full article or thread, quoted text, media, and linked text.
 // The author sits well below the caption. An exact tag is a separate tier above this list.
 const CAPTION_BOOST = 8;
 const TAG_BOOST = 6;
 const AUTHOR_BOOST = 4;
+const LONG_TEXT_BOOST = 3;
 const QUOTE_BOOST = 3;
 const MEDIA_BOOST = 2;
 const LINK_BOOST = 1;
 
-export type MatchKind = 'caption' | 'author' | 'tags' | 'media' | 'quote' | 'link' | 'url';
+export type MatchKind = 'caption' | 'author' | 'tags' | 'longText' | 'media' | 'quote' | 'link' | 'url';
 
 export type SearchHit = {
   bookmarkId: string;
@@ -96,6 +97,7 @@ type Bm25Row = {
   caption_snip: string | null;
   author_snip: string | null;
   tags_snip: string | null;
+  long_snip: string | null;
   quote_snip: string | null;
   media_snip: string | null;
   link_snip: string | null;
@@ -107,6 +109,7 @@ async function bm25Arm(query: string, filters: Prisma.Sql): Promise<RankedHit[]>
       NULLIF(pdb.snippet(s.caption), '') AS caption_snip,
       NULLIF(pdb.snippet(s.author), '') AS author_snip,
       NULLIF(pdb.snippet(s.tags), '') AS tags_snip,
+      NULLIF(pdb.snippet(s."longText"), '') AS long_snip,
       NULLIF(pdb.snippet(s."quoteText"), '') AS quote_snip,
       NULLIF(pdb.snippet(s."mediaText"), '') AS media_snip,
       NULLIF(pdb.snippet(s."linkText"), '') AS link_snip
@@ -115,6 +118,7 @@ async function bm25Arm(query: string, filters: Prisma.Sql): Promise<RankedHit[]>
       s.caption ||| ${query}::pdb.boost(${Prisma.raw(String(CAPTION_BOOST))})
       OR s.tags ||| ${query}::pdb.boost(${Prisma.raw(String(TAG_BOOST))})
       OR s.author ||| ${query}::pdb.boost(${Prisma.raw(String(AUTHOR_BOOST))})
+      OR s."longText" ||| ${query}::pdb.boost(${Prisma.raw(String(LONG_TEXT_BOOST))})
       OR s."quoteText" ||| ${query}::pdb.boost(${Prisma.raw(String(QUOTE_BOOST))})
       OR s."mediaText" ||| ${query}::pdb.boost(${Prisma.raw(String(MEDIA_BOOST))})
       OR s."linkText" ||| ${query}::pdb.boost(${Prisma.raw(String(LINK_BOOST))})
@@ -129,6 +133,7 @@ async function bm25Arm(query: string, filters: Prisma.Sql): Promise<RankedHit[]>
       ['caption', row.caption_snip],
       ['tags', row.tags_snip],
       ['author', row.author_snip],
+      ['longText', row.long_snip],
       ['quote', row.quote_snip],
       ['media', row.media_snip],
       ['link', row.link_snip],
@@ -149,6 +154,7 @@ type TrigramRow = {
   author_hit: boolean;
   caption_hit: boolean;
   tags_hit: boolean;
+  long_hit: boolean;
   quote_hit: boolean;
   media_hit: boolean;
   link_hit: boolean;
@@ -171,6 +177,7 @@ async function trigramArm(query: string, filters: Prisma.Sql): Promise<RankedHit
       (s.author ILIKE ${pattern} ESCAPE '\\') AS author_hit,
       (s.caption ILIKE ${pattern} ESCAPE '\\') AS caption_hit,
       (s.tags ILIKE ${pattern} ESCAPE '\\') AS tags_hit,
+      (s."longText" ILIKE ${pattern} ESCAPE '\\') AS long_hit,
       (s."quoteText" ILIKE ${pattern} ESCAPE '\\') AS quote_hit,
       (s."mediaText" ILIKE ${pattern} ESCAPE '\\') AS media_hit,
       (s."linkText" ILIKE ${pattern} ESCAPE '\\') AS link_hit
@@ -193,6 +200,7 @@ async function trigramArm(query: string, filters: Prisma.Sql): Promise<RankedHit
     else if (row.caption_hit) matchKind = 'caption';
     else if (row.author_hit) matchKind = 'author';
     else if (row.tags_hit) matchKind = 'tags';
+    else if (row.long_hit) matchKind = 'longText';
     else if (row.quote_hit) matchKind = 'quote';
     else if (row.media_hit) matchKind = 'media';
     else if (row.link_hit) matchKind = 'link';

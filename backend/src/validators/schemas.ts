@@ -51,5 +51,9 @@ export const bookmarkMediaReadingSchema = z.object({
   text: z.string().trim().min(1, 'Reading text is required').max(50_000, 'Reading text is too long'),
 });
 
+export const longTextFetchSchema = z.object({
+  limit: z.coerce.number().int().min(1).max(500).optional(),
+});
+
 export type BookmarkMediaInput = z.infer<typeof bookmarkMediaInputSchema>;
 export type BookmarkMediaReadingInput = z.infer<typeof bookmarkMediaReadingSchema>;

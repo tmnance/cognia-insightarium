@@ -1,6 +1,6 @@
 ---
 name: catch-up-library
-description: Catch up the Cognia Insightarium library by fetching missing X media, transcribing unread photos in this session, and tagging untagged bookmarks. Use when the user asks to fetch media, read or transcribe images, tag untagged items, catch up the library, or run the related LLM tagging prep work.
+description: Catch up the Cognia Insightarium library by fetching missing X media and the full text of articles and threads, transcribing unread photos in this session, and tagging untagged bookmarks. Use when the user asks to fetch media, read or transcribe images, tag untagged items, catch up the library, or run the related LLM tagging prep work.
 ---
 
 # Catch up library
@@ -39,9 +39,19 @@ This session does one LLM step at a time, so transcription and tagging do not ru
 4. After fetch finishes, run `pending-reads --scope untagged` and transcribe anything newly stored
 5. Tag ready untagged bookmarks in batches of 20
 6. Run `pending-reads --scope tagged` and transcribe leftover photos on already tagged bookmarks
-7. Run `status` again and report the counts
+7. Run `long-text` to store the full text of X articles and threads (see below)
+8. Run `npm run media:transcribe` from `backend/` to transcribe the speech in stored videos (see below)
+9. Run `status` again and report the counts
 
-Do not tag a bookmark while it still needs a media fetch, or while it or a quoted/linked post still has an unread photo. Videos already get subtitle text during fetch and do not need image reading.
+Do not tag a bookmark while it still needs a media fetch, or while it or a quoted/linked post still has an unread photo. Videos get subtitle text during fetch when the post has a subtitle track, and do not need image reading. Most have none, so their speech is transcribed in a later step.
+
+## Long text
+
+`long-text` looks up each X bookmark that has not been checked yet and stores the full article, or the whole thread, in the bookmark's `longText` (`longTextSource` is `article` or `thread`). It does not call an LLM. Lookups are about two seconds apart, so a large backlog takes a while. It prints progress and can be run again at any time: bookmarks already checked are skipped. When the lookup service refuses requests, it waits two minutes and tries again, up to three times. If the result still has `stopped: "throttled"`, wait a while and run it again.
+
+## Transcribe videos
+
+`npm run media:transcribe`, run from `backend/`, turns the speech in stored videos into text with whisper.cpp on this Mac. It does not call an LLM and sends nothing out. It takes videos that have no text yet, shortest first, stores the transcript in the media item's `text` with `textSource: "speech"`, and marks silent clips so they are not tried again. It needs `whisper-cli` and `ffmpeg` on the PATH and the model files in `backend/data/models/whisper/` (the README has the setup). Add `-- --limit 10` to do a few at a time. It can be stopped and run again.
 
 ## Transcribe photos
 
@@ -91,6 +101,8 @@ Use each bookmark's caption, media text, and quoted or linked posts. `bookmarkId
 When finished, report:
 
 - media fetch examined / downloaded / failed
+- long text: articles and threads stored, and how many bookmarks are still unchecked
+- videos transcribed / with no speech / failed
 - photos transcribed
 - bookmarks tagged
 - untagged bookmarks still blocked

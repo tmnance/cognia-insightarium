@@ -21,6 +21,7 @@ import {
   upsertBookmarkMedia,
 } from '../services/bookmarkMediaService';
 import { readBookmarkImages, saveBookmarkMediaReading } from '../services/mediaReadingService';
+import { fetchBookmarkLongText, fetchMissingLongText } from '../services/bookmarkLongTextService';
 import { bookmarkListInclude, serializeBookmark } from '../serializers/bookmarkSerializer';
 import { searchBookmarks } from '../services/searchService';
 import { reindexBookmarkAndReferencersSafely } from '../services/searchIndexService';
@@ -28,6 +29,7 @@ import {
   bookmarkMediaListSchema,
   bookmarkMediaReadingSchema,
   bookmarkReferenceListSchema,
+  longTextFetchSchema,
 } from '../validators/schemas';
 
 const router = express.Router();
@@ -412,6 +414,36 @@ router.post('/:id/media/fetch', async (req: Request, res: Response) => {
     });
   } catch (error) {
     return sendMediaError(res, error, 'Failed to fetch media');
+  }
+});
+
+/**
+ * POST /api/bookmarks/long-text/fetch
+ * Look up the full article or thread for X bookmarks not checked yet. Body: { limit? }.
+ */
+router.post('/long-text/fetch', async (req: Request, res: Response) => {
+  try {
+    const parsed = longTextFetchSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({ success: false, error: 'limit must be a whole number from 1 to 500' });
+    }
+    const result = await fetchMissingLongText({ limit: parsed.data.limit });
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    return sendMediaError(res, error, 'Failed to fetch long text');
+  }
+});
+
+/**
+ * POST /api/bookmarks/:id/long-text/fetch
+ * Look up the full article or thread for one X bookmark again.
+ */
+router.post('/:id/long-text/fetch', async (req: Request, res: Response) => {
+  try {
+    const result = await fetchBookmarkLongText(req.params.id, { force: true });
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    return sendMediaError(res, error, 'Failed to fetch long text');
   }
 });
 

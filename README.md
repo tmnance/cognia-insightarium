@@ -19,6 +19,8 @@ Our initial focus is **top-of-funnel data capture**, not insight generation or d
 - 🤖 **LLM-powered tagging**: AI-assisted bulk categorization with manual copy/paste or automated direct API integration (OpenRouter, Ollama, Groq, OpenAI, etc.)
 - 📊 **Dashboard**: View all collected items with search, filtering, sorting, and pagination
 - 🔎 **Full-text search**: Search across content, URLs, authors, and tags
+- 🧵 **Full articles and threads**: Store the whole X article or thread behind a saved post, not only its opening lines
+- 🎙️ **Video transcripts**: Turn the speech in saved videos into searchable text, on your own machine
 - 🎨 **Modern UI**: Built with React and Tailwind CSS
 
 ## Tech Stack
@@ -251,6 +253,48 @@ LLM_VISION_API_KEY=your-xai-key
 LLM_VISION_MODEL=grok-4.7
 ```
 
+## Full Text of Articles, Threads, and Videos
+
+A saved X post is often only the start of something longer. Two steps fill in the rest. Both can be run again at any time, and both skip what they have already done.
+
+### Articles and threads
+
+The bookmarks page shows an X article as a title and a few opening lines, and a thread as its first post. To store the whole thing, run from the repo root with the backend running:
+
+```bash
+node .cursor/skills/catch-up-library/scripts/catch-up.mjs long-text
+```
+
+For each X bookmark not checked yet, this looks the post up through the public FxTwitter API (the same service the media fetch uses) and stores the full article, or every post of the thread by the same author, as Markdown in the bookmark's `longText`. `longTextSource` says which it is: `article` or `thread`. The caption in `content` is left as the sync wrote it. Search covers the long text, and the dashboard shows it under "Show full article" or "Show full thread".
+
+Lookups are two seconds apart, so a large library takes a while. If the service starts refusing requests, the run waits two minutes and tries again, up to three times, then stops with `stopped: "throttled"`. Wait a while and run it again. Replies by other people are not part of a thread and are not captured.
+
+### Video transcripts
+
+Most saved videos have no subtitle track, so their speech is transcribed locally with [whisper.cpp](https://github.com/ggml-org/whisper.cpp). Nothing is sent to an outside service.
+
+One-time setup (macOS):
+
+```bash
+brew install whisper.cpp ffmpeg
+mkdir -p backend/data/models/whisper && cd backend/data/models/whisper
+curl -L -O https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin
+curl -L -O https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin
+```
+
+The first model (1.6 GB) does the transcription. The second is a small voice-activity model that skips silence and music. It is optional, but without it silent clips can produce made-up text.
+
+Then, from `backend/`:
+
+```bash
+npm run media:transcribe              # every stored video that has no text yet, shortest first
+npm run media:transcribe -- --limit 10
+```
+
+Each transcript is stored in the video's `text` with `textSource: "speech"`, next to image readings and subtitle tracks, and is included in search. A video with no audio or no speech is marked as checked and left without text. On an M4 Pro this runs at about 24 times real time.
+
+To use other paths or programs, set `WHISPER_MODEL`, `WHISPER_VAD_MODEL`, `WHISPER_BIN`, or `FFMPEG_BIN` in `backend/.env`.
+
 ## API Endpoints
 
 - `GET /api/bookmarks` - Get all bookmarks (supports `?source=` and `?tags=` filters)
@@ -262,6 +306,8 @@ LLM_VISION_MODEL=grok-4.7
 - `GET /api/bookmarks/llm-tagging/prompt` - Generate LLM tagging prompt
 - `POST /api/bookmarks/llm-tagging/apply` - Apply tags from LLM response (manual workflow)
 - `POST /api/bookmarks/llm-tagging/auto` - Auto-tag bookmarks via configured LLM
+- `POST /api/bookmarks/long-text/fetch` - Look up full articles and threads for X bookmarks not checked yet (body: `{ "limit": 50 }`)
+- `POST /api/bookmarks/:id/long-text/fetch` - Look up the full article or thread for one bookmark again
 
 ## Database Schema
 
@@ -305,6 +351,7 @@ Prevents duplicates by checking `source` + `externalId` (primary) or `url` (fall
 - `npm run lint` - Lint codebase
 - `npm run format` - Format codebase
 - `npm run backup:db` - Create a timestamped PostgreSQL dump in `backups/`
+- `npm run media:transcribe` (from `backend/`) - Transcribe the speech in stored videos
 - `npx prisma migrate dev --name <name>` - Create database migration
 - `npx prisma studio` - Open Prisma Studio (database GUI)
 

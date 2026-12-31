@@ -24,6 +24,14 @@ export const config = {
       model: process.env.LLM_VISION_MODEL || '',
     },
   },
+  // Speech-to-text for stored videos, run on this machine with whisper.cpp and ffmpeg.
+  // When the model paths are unset, the files in backend/data/models/whisper are used.
+  transcription: {
+    whisperBin: process.env.WHISPER_BIN || 'whisper-cli',
+    ffmpegBin: process.env.FFMPEG_BIN || 'ffmpeg',
+    model: process.env.WHISPER_MODEL || '',
+    vadModel: process.env.WHISPER_VAD_MODEL || '',
+  },
 };
 
 /** SAVED_BOOKMARK_URL_* or SAVED_BOOKMARKS_URL_* → { label, url }[] (label from suffix, e.g. X, REDDIT) */

@@ -13,7 +13,7 @@ export type SerializedBookmarkMedia = {
   error: string | null;
   url: string | null;
   text: string | null;
-  textSource: 'vision' | 'subtitles' | null;
+  textSource: 'vision' | 'subtitles' | 'speech' | null;
 };
 
 export type SerializedReference = {
@@ -24,6 +24,8 @@ export type SerializedReference = {
     externalId: string | null;
     url: string | null;
     content: string | null;
+    longText: string | null;
+    longTextSource: 'article' | 'thread' | null;
     author: string | null;
     mediaResolvedAt: string | null;
     unavailable: boolean;
@@ -42,7 +44,7 @@ function mediaStatus(status: string): SerializedBookmarkMedia['status'] {
 }
 
 function textSource(source: string | null): SerializedBookmarkMedia['textSource'] {
-  if (source === 'vision' || source === 'subtitles') return source;
+  if (source === 'vision' || source === 'subtitles' || source === 'speech') return source;
   return null;
 }
 
@@ -79,9 +81,12 @@ export function serializeBookmarkReference(
       externalId: bookmark.externalId,
       url: bookmark.url,
       content: bookmark.content,
+      longText: bookmark.longText,
+      longTextSource:
+        bookmark.longTextSource === 'article' || bookmark.longTextSource === 'thread' ? bookmark.longTextSource : null,
       author: bookmark.author,
       mediaResolvedAt: bookmark.mediaResolvedAt?.toISOString() ?? null,
-      unavailable: !bookmark.content && !stored && bookmark.mediaResolvedAt != null,
+      unavailable: !bookmark.content && !bookmark.longText && !stored && bookmark.mediaResolvedAt != null,
       media,
     },
   };

@@ -8,7 +8,7 @@ const CHUNK_SIZE = 1200;
 const CHUNK_OVERLAP = 200;
 const SINGLE_CHUNK_LIMIT = 1500;
 
-export type SearchChunkKind = 'caption' | 'media' | 'quote' | 'link';
+export type SearchChunkKind = 'caption' | 'longText' | 'media' | 'quote' | 'link';
 
 type DesiredChunk = {
   kind: SearchChunkKind;
@@ -21,6 +21,7 @@ type IndexedBookmark = {
   source: string;
   url: string | null;
   content: string | null;
+  longText: string | null;
   author: string | null;
   savedDirectly: boolean;
   deletedAt: Date | null;
@@ -32,6 +33,7 @@ type IndexedBookmark = {
       id: string;
       author: string | null;
       content: string | null;
+      longText: string | null;
       media: Array<{ text: string | null }>;
     };
   }>;
@@ -101,10 +103,11 @@ function joinParts(parts: Array<string | null | undefined>): string {
     .join('\n\n');
 }
 
+/** A quoted or linked post's long text already holds its caption, so it stands in for it. */
 function referenceText(bookmark: IndexedBookmark['referencesFrom'][number]['toBookmark']): string {
   return joinParts([
     bookmark.author,
-    bookmark.content,
+    bookmark.longText ?? bookmark.content,
     ...bookmark.media.map((item) => item.text),
   ]);
 }
@@ -118,6 +121,7 @@ function pushChunks(chunks: DesiredChunk[], kind: SearchChunkKind, sourceId: str
 function buildChunks(bookmark: IndexedBookmark): DesiredChunk[] {
   const chunks: DesiredChunk[] = [];
   pushChunks(chunks, 'caption', bookmark.id, joinParts([bookmark.author, bookmark.content]));
+  if (bookmark.longText) pushChunks(chunks, 'longText', bookmark.id, bookmark.longText);
   for (const item of bookmark.media) {
     if (item.text) pushChunks(chunks, 'media', item.id, item.text);
   }
@@ -206,6 +210,7 @@ export async function reindexBookmark(id: string): Promise<void> {
   const document = {
     source: bookmark.source,
     caption: sanitizeText(bookmark.content ?? '').trim(),
+    longText: sanitizeText(bookmark.longText ?? '').trim(),
     author: sanitizeText(bookmark.author ?? '').trim(),
     // Names only. A description is the tag's definition, and copying it onto every member makes those words match the whole tag.
     tags: joinParts(bookmark.tags.map((link) => link.tag.name)),
@@ -217,6 +222,7 @@ export async function reindexBookmark(id: string): Promise<void> {
   };
   document.searchText = joinParts([
     document.caption,
+    document.longText,
     document.author,
     document.tags,
     document.mediaText,

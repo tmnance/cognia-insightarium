@@ -7,6 +7,8 @@ function matchKindLabel(kind: Bookmark['matchKind']): string {
       return 'Author';
     case 'tags':
       return 'Tags';
+    case 'longText':
+      return 'Article or thread';
     case 'media':
       return 'Media';
     case 'quote':
@@ -90,7 +92,7 @@ function MarkdownReading({ text }: { text: string }) {
   );
 }
 
-function MediaText({ text }: { text: string }) {
+function MediaText({ text, label = 'reading' }: { text: string; label?: string }) {
   const [open, setOpen] = useState(false);
   const long = text.length > 280;
   return (
@@ -104,8 +106,29 @@ function MediaText({ text }: { text: string }) {
           onClick={() => setOpen((current) => !current)}
           className="mt-1 text-xs font-medium text-blue-600 hover:text-blue-800"
         >
-          {open ? 'Show less' : 'Show reading'}
+          {open ? 'Show less' : `Show ${label}`}
         </button>
+      )}
+    </div>
+  );
+}
+
+function LongText({ text, source }: { text: string; source?: 'article' | 'thread' | null }) {
+  const [open, setOpen] = useState(false);
+  const label = source === 'article' ? 'article' : 'thread';
+  return (
+    <div className="mt-2">
+      <button
+        type="button"
+        onClick={() => setOpen((current) => !current)}
+        className="text-sm font-medium text-blue-600 hover:text-blue-800"
+      >
+        {open ? `Hide full ${label}` : `Show full ${label}`}
+      </button>
+      {open && (
+        <div className="mt-2 rounded-md bg-gray-50 px-3 py-2 text-sm text-gray-700">
+          <MarkdownReading text={text} />
+        </div>
       )}
     </div>
   );
@@ -148,7 +171,7 @@ function MediaPreview({ item }: { item: BookmarkMedia }) {
   return (
     <div className="max-w-md space-y-1">
       {visual}
-      {item.text && <MediaText text={item.text} />}
+      {item.text && <MediaText text={item.text} label={item.kind === 'video' ? 'transcript' : 'reading'} />}
     </div>
   );
 }
@@ -195,6 +218,7 @@ function ReferencedPost({
       {post.content && (
         <p className="mt-1 line-clamp-4 whitespace-pre-wrap text-sm text-gray-700">{post.content}</p>
       )}
+      {post.longText && <LongText text={post.longText} source={post.longTextSource} />}
       {post.url && (
         <a
           href={post.url}
@@ -560,6 +584,8 @@ function BookmarkItem({
           )}
         </div>
       )}
+
+      {bookmark.longText && <LongText text={bookmark.longText} source={bookmark.longTextSource} />}
 
       {(bookmark.references?.length ?? 0) > 0 && (
         <div>
