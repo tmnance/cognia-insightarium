@@ -108,4 +108,5 @@ When finished, report:
 - photos transcribed
 - bookmarks tagged
 - untagged bookmarks still blocked
+- posts no longer on X (`goneFromXCount` in `status`): these keep only what was saved before they went
 - any fetch, read, or apply errors

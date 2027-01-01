@@ -47,6 +47,8 @@ export interface BookmarkReference {
     longTextSource?: 'article' | 'thread' | null;
     author?: string | null;
     mediaResolvedAt?: string | null;
+    lookupUnavailable?: 'not_found' | 'private' | null;
+    lookupCheckedAt?: string | null;
     unavailable: boolean;
     media: BookmarkMedia[];
   };
@@ -62,6 +64,9 @@ export interface Bookmark {
   longText?: string | null;
   longTextSource?: 'article' | 'thread' | null;
   longTextResolvedAt?: string | null;
+  /** Why the last X post lookup could not find the post, or null when it was found or never checked. */
+  lookupUnavailable?: 'not_found' | 'private' | null;
+  lookupCheckedAt?: string | null;
   author?: string | null;
   createdAt: string;
   updatedAt: string;

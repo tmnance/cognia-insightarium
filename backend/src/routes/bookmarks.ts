@@ -87,6 +87,13 @@ function normalizeAuthor(author: string | null | undefined): string | null {
   return author.replace(/^@+/, '').trim() || null;
 }
 
+/** The handle in an X post URL, for a post the page gave no author for. */
+function authorFromXUrl(url: string | null): string | null {
+  const handle = url?.match(/^https?:\/\/(?:www\.)?(?:x|twitter)\.com\/([A-Za-z0-9_]{1,15})\/status\/\d+/i)?.[1];
+  if (!handle || handle.toLowerCase() === 'i') return null;
+  return handle;
+}
+
 /**
  * Helper function to extract external ID and source from an item
  * Matches the logic used in bulk save endpoint
@@ -186,7 +193,9 @@ router.post('/check-duplicates', async (req: Request, res: Response) => {
       if (existing) {
         // Check if anything has changed
         const newContent = item.text || null;
-        const newAuthor = normalizeAuthor(item.author);
+        // A post saved without an author takes the handle from its URL.
+        const newAuthor =
+          normalizeAuthor(item.author) ?? (source === 'x' && !existing.author ? authorFromXUrl(url) : null);
 
         const contentChanged =
           comparableContent(newContent) !== null &&
@@ -268,7 +277,9 @@ router.post('/bulk', async (req: Request, res: Response) => {
         const sourceCreatedAt = item.timestamp ? new Date(item.timestamp) : null;
 
         // Normalize author (strip leading '@')
-        const author = normalizeAuthor(item.author);
+        const pageAuthor = normalizeAuthor(item.author);
+        // The handle in the URL stands in only when neither the page nor the stored bookmark has an author.
+        const urlAuthor = source === 'x' ? authorFromXUrl(url) : null;
 
         // Check if bookmark exists
         const existing = await findExistingBookmark({
@@ -283,7 +294,7 @@ router.post('/bulk', async (req: Request, res: Response) => {
           bookmark = await updateBookmark(existing.id, {
             content: incomingText ?? (existing.content ? undefined : null),
             sourceCreatedAt: sourceCreatedAt || undefined,
-            author: author ?? undefined,
+            author: pageAuthor ?? (existing.author ? undefined : urlAuthor ?? undefined),
           }, { reindex: false });
           if (!existing.savedDirectly) {
             bookmark = await prisma.bookmark.update({
@@ -298,7 +309,7 @@ router.post('/bulk', async (req: Request, res: Response) => {
             url,
             content: item.text || null,
             sourceCreatedAt,
-            author,
+            author: pageAuthor ?? urlAuthor,
           }, { reindex: false });
         }
 

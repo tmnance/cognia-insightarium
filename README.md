@@ -271,6 +271,10 @@ Images inside an article or thread are downloaded in the same run and kept as me
 
 Lookups are two seconds apart, so a large library takes a while. If the service starts refusing requests, the run waits two minutes and tries again, up to three times, then stops with `stopped: "throttled"`. Wait a while and run it again. Replies by other people are not part of a thread and are not captured.
 
+### Posts that are gone
+
+A post that was deleted, or whose account went private, can no longer be looked up. Each X bookmark records what the last lookup said: `lookupUnavailable` is `not_found` or `private` when the post could not be reached and empty when it was found, and `lookupCheckedAt` is when. The dashboard marks such a post "No longer on X". For these posts the library has only what was saved before they went: the caption, and whatever photos the sync script captured from the page. A photo the page supplies is still downloaded. A video needs the lookup, so a video on a post that is gone cannot be fetched.
+
 ### Video transcripts
 
 Most saved videos have no subtitle track, so their speech is transcribed locally with [whisper.cpp](https://github.com/ggml-org/whisper.cpp). Nothing is sent to an outside service.

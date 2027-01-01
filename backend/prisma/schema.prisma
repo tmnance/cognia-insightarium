@@ -26,6 +26,8 @@ model Bookmark {
   longText        String?  // Full article, or the whole thread, as Markdown when the saved post is only its opening
   longTextSource  String?  // article | thread
   longTextResolvedAt DateTime? // When the article or thread was last looked up
+  lookupUnavailable String?  // not_found | private when the last X post lookup could not find the post, null when it was found
+  lookupCheckedAt DateTime? // When an X post lookup last gave a definite answer
   savedDirectly   Boolean  @default(true) // False when this row exists only as a quote or link target
   searchDirty     Boolean  @default(true) // Projection needs a rebuild
 

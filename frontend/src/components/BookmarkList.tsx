@@ -519,6 +519,18 @@ function BookmarkItem({
           {attached.length > 0 && (
             <span className="text-xs text-gray-600 font-medium">{mediaSummary(attached)}</span>
           )}
+          {bookmark.lookupUnavailable && (
+            <span
+              className="text-xs text-amber-700"
+              title={
+                bookmark.lookupCheckedAt
+                  ? `Checked ${getFullDate(bookmark.lookupCheckedAt)}. Anything attached that was not saved before then cannot be fetched.`
+                  : undefined
+              }
+            >
+              {bookmark.lookupUnavailable === 'private' ? 'Private on X' : 'No longer on X'}
+            </span>
+          )}
           {((bookmark.sourceCreatedAt && bookmark.createdAt) ||
             (bookmark.lastIngestedAt && bookmark.lastIngestedAt !== bookmark.createdAt)) && (
             <span

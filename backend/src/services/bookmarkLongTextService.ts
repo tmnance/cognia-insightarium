@@ -1,6 +1,6 @@
 import { prisma } from '../db/prismaClient';
 import { logger } from '../utils/logger';
-import { MediaRequestError, inlineImageRefs, storeInlineImages } from './bookmarkMediaService';
+import { MediaRequestError, inlineImageRefs, recordLookupOutcome, storeInlineImages } from './bookmarkMediaService';
 import { reindexBookmarkAndReferencersSafely } from './searchIndexService';
 
 const MAX_LONG_TEXT = 400_000;
@@ -340,8 +340,10 @@ export async function fetchBookmarkLongText(bookmarkId: string, options?: { forc
   } catch (error) {
     const gone = error instanceof MediaRequestError && (error.statusCode === 404 || error.statusCode === 401);
     if (!gone) throw error;
+    const unavailable = (error as MediaRequestError).statusCode === 404 ? 'not_found' : 'private';
     await prisma.bookmark.update({ where: { id: bookmarkId }, data: { longTextResolvedAt: new Date() } });
-    return { ...current, unavailable: (error as MediaRequestError).statusCode === 404 ? 'not_found' : 'private' };
+    await recordLookupOutcome(bookmarkId, unavailable);
+    return { ...current, unavailable };
   }
 
   const kept =
@@ -356,6 +358,8 @@ export async function fetchBookmarkLongText(bookmarkId: string, options?: { forc
       longText: next?.longText ?? null,
       longTextSource: next?.longTextSource ?? null,
       longTextResolvedAt: new Date(),
+      lookupUnavailable: null,
+      lookupCheckedAt: new Date(),
     },
   });
   await storeInlineImagesSafely(bookmarkId, next?.longText ?? null);

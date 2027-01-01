@@ -19,6 +19,7 @@ import { BookmarkMediaInput } from '../validators/schemas';
 const backendRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const mediaRoot = path.join(backendRoot, 'data', 'media');
 const MAX_BYTES = 250 * 1024 * 1024;
+const GONE_MESSAGE = 'The post is no longer available on X';
 const ALLOWED_HOSTS = new Set(['pbs.twimg.com', 'video.twimg.com']);
 const DOWNLOAD_HEADERS = {
   'User-Agent':
@@ -70,6 +71,8 @@ interface FxMediaItem {
 }
 
 interface FxTweet {
+  /** "tombstone" marks a quoted post that is gone: it carries an id and no content. */
+  type?: string;
   id?: string | number;
   text?: string;
   url?: string;
@@ -358,7 +361,7 @@ export function statusRefsFromText(text: string | null | undefined, ownId: strin
 function refsFromTweet(tweet: FxTweet, ownId: string | null): StatusRef[] {
   const refs: StatusRef[] = [];
   const quote = tweet.quote;
-  if (quote && typeof quote === 'object') {
+  if (quote && typeof quote === 'object' && quote.type !== 'tombstone') {
     const id = tweetStatusId(quote);
     if (id && id !== ownId) {
       const handle = quote.author?.screen_name?.replace(/^@+/, '') || null;
@@ -405,15 +408,15 @@ function mergeStatusRefs(primary: StatusRef[], extra: StatusRef[]): StatusRef[] 
   return [...byId.values()].slice(0, 8);
 }
 
-async function resolveStatus(bookmark: {
-  url: string | null;
-  author: string | null;
-  externalId: string | null;
-}): Promise<ResolvedStatus> {
-  const status = parseStatus(bookmark);
-  if (!status) throw new MediaRequestError('Bookmark has no X status URL', 400);
+function lookupError(status: number): MediaRequestError | null {
+  if (status === 404) return new MediaRequestError('Post not found', 404);
+  if (status === 401) return new MediaRequestError('Post is private', 401);
+  if (status === 403 || status === 429) return new MediaRequestError('Post lookup was refused. Try again later.', 429);
+  if (status < 200 || status >= 300) return new MediaRequestError(`Status lookup failed (${status})`, 502);
+  return null;
+}
 
-  const endpoint = `https://api.fxtwitter.com/${encodeURIComponent(status.handle)}/status/${status.id}`;
+async function lookupJson(endpoint: string): Promise<{ code?: number; tweet?: FxTweet; status?: FxTweet }> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 20_000);
   try {
@@ -421,18 +424,61 @@ async function resolveStatus(bookmark: {
       signal: controller.signal,
       headers: { 'User-Agent': 'cognia-insightarium', Accept: 'application/json' },
     });
-    if (response.status === 404) throw new MediaRequestError('Post not found', 404);
-    if (response.status === 401) throw new MediaRequestError('Post is private', 401);
-    if (!response.ok) throw new MediaRequestError(`Status lookup failed (${response.status})`, 502);
-    const body = (await response.json()) as { tweet?: FxTweet };
-    if (!body.tweet) throw new MediaRequestError('Status lookup returned no post', 502);
-    return { media: normalizeFxMedia(body.tweet), refs: refsFromTweet(body.tweet, bookmark.externalId) };
+    const failed = lookupError(response.status);
+    if (failed) throw failed;
+    const body = (await response.json()) as { code?: number; tweet?: FxTweet; status?: FxTweet };
+    const inBody = typeof body.code === 'number' ? lookupError(body.code) : null;
+    if (inBody) throw inBody;
+    return body;
   } catch (error) {
     if (error instanceof MediaRequestError) throw error;
     throw new MediaRequestError('Status lookup failed', 502);
   } finally {
     clearTimeout(timeout);
   }
+}
+
+function isGone(error: unknown): error is MediaRequestError {
+  return error instanceof MediaRequestError && (error.statusCode === 404 || error.statusCode === 401);
+}
+
+/**
+ * Look a post up. The status endpoint reports some posts as missing that the thread endpoint still finds,
+ * so a post counts as gone only when both say so.
+ */
+async function lookupTweet(status: { handle: string; id: string }): Promise<FxTweet> {
+  try {
+    const body = await lookupJson(`https://api.fxtwitter.com/${encodeURIComponent(status.handle)}/status/${status.id}`);
+    if (!body.tweet) throw new MediaRequestError('Status lookup returned no post', 502);
+    return body.tweet;
+  } catch (error) {
+    if (!isGone(error)) throw error;
+  }
+  const body = await lookupJson(`https://api.fxtwitter.com/2/thread/${status.id}`);
+  if (!body.status) throw new MediaRequestError('Status lookup returned no post', 502);
+  return body.status;
+}
+
+async function resolveStatus(bookmark: {
+  url: string | null;
+  author: string | null;
+  externalId: string | null;
+}): Promise<ResolvedStatus> {
+  const status = parseStatus(bookmark);
+  if (!status) throw new MediaRequestError('Bookmark has no X status URL', 400);
+  const tweet = await lookupTweet(status);
+  return { media: normalizeFxMedia(tweet), refs: refsFromTweet(tweet, bookmark.externalId) };
+}
+
+/** Record what the last post lookup said: found (null), or why the post could not be reached. */
+export async function recordLookupOutcome(
+  bookmarkId: string,
+  unavailable: 'not_found' | 'private' | null
+): Promise<void> {
+  await prisma.bookmark.update({
+    where: { id: bookmarkId },
+    data: { lookupUnavailable: unavailable, lookupCheckedAt: new Date() },
+  });
 }
 
 async function removeStoredFile(storagePath: string): Promise<void> {
@@ -1075,26 +1121,29 @@ export async function fetchBookmarkMedia(
       unavailable = unavailableReason(error);
       if (!unavailable) throw error;
     }
+    await recordLookupOutcome(bookmarkId, unavailable);
   }
 
   let downloaded = 0;
   let failed = 0;
   const updated: BookmarkMedia[] = [];
-  if (!unavailable) {
-    for (const row of rows) {
-      let next = row;
-      const alreadyStored = row.status === 'stored' && row.storagePath != null && (await fileExists(row.storagePath));
-      if (!alreadyStored) {
+  for (const row of rows) {
+    let next = row;
+    const alreadyStored = row.status === 'stored' && row.storagePath != null && (await fileExists(row.storagePath));
+    if (!alreadyStored) {
+      if (unavailable && !row.remoteUrl) {
+        // The post is gone, so nothing can supply this item's address. Items the page gave an address for still download.
+        if (row.status !== 'failed') next = await markFailed(row.id, GONE_MESSAGE);
+        failed += 1;
+      } else {
         next = await downloadOne(row, candidatesByKey.get(row.externalKey));
         if (next.status === 'stored') downloaded += 1;
         if (next.status === 'failed') failed += 1;
       }
-      const playlists = subtitlesByKey.get(next.externalKey) ?? [];
-      if (playlists.length > 0) next = await maybeStoreSubtitles(next, playlists);
-      updated.push(next);
     }
-  } else if (rows.some((row) => row.status === 'stored')) {
-    updated.push(...rows);
+    const playlists = subtitlesByKey.get(next.externalKey) ?? [];
+    if (playlists.length > 0) next = await maybeStoreSubtitles(next, playlists);
+    updated.push(next);
   }
 
   let content = bookmark.content;
@@ -1143,7 +1192,9 @@ export async function fetchMissingXMedia(): Promise<MissingMediaFetchResult> {
       OR: [
         { referencesResolvedAt: null },
         { mediaResolvedAt: null, media: { none: { placement: 'attached' } } },
-        { media: { some: { status: { not: 'stored' } } } },
+        { media: { some: { status: 'pending' } } },
+        // A failed download is tried again, except on a post the lookup could not find: nothing new can come of it.
+        { lookupUnavailable: null, media: { some: { status: 'failed' } } },
       ],
     },
     select: { id: true },

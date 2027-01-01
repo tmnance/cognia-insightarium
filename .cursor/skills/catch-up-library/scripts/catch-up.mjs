@@ -235,6 +235,7 @@ async function cmdStatus() {
     totalUntaggedCount: library.stats.totalUntaggedCount,
     pendingFetchCount: library.bookmarks.filter(needsMediaFetch).length,
     pendingLongTextCount: library.bookmarks.filter((bookmark) => bookmark.source === 'x' && !bookmark.longTextResolvedAt).length,
+    goneFromXCount: library.bookmarks.filter((bookmark) => bookmark.lookupUnavailable).length,
     unreadPhotoCount: unread.length,
     untaggedReadyCount: ready.length,
     untaggedBlockedCount: untagged.length - ready.length,

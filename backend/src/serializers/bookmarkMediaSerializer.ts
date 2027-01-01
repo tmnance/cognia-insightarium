@@ -30,6 +30,9 @@ export type SerializedReference = {
     longTextSource: 'article' | 'thread' | null;
     author: string | null;
     mediaResolvedAt: string | null;
+    /** Why the last lookup could not find the post, or null when it was found or never checked. */
+    lookupUnavailable: 'not_found' | 'private' | null;
+    lookupCheckedAt: string | null;
     unavailable: boolean;
     media: SerializedBookmarkMedia[];
   };
@@ -119,6 +122,11 @@ export function serializeBookmarkReference(
         bookmark.longTextSource === 'article' || bookmark.longTextSource === 'thread' ? bookmark.longTextSource : null,
       author: bookmark.author,
       mediaResolvedAt: bookmark.mediaResolvedAt?.toISOString() ?? null,
+      lookupUnavailable:
+        bookmark.lookupUnavailable === 'not_found' || bookmark.lookupUnavailable === 'private'
+          ? bookmark.lookupUnavailable
+          : null,
+      lookupCheckedAt: bookmark.lookupCheckedAt?.toISOString() ?? null,
       unavailable: !bookmark.content && !bookmark.longText && !stored && bookmark.mediaResolvedAt != null,
       media,
     },
