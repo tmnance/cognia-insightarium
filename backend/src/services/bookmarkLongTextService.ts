@@ -1,6 +1,6 @@
 import { prisma } from '../db/prismaClient';
 import { logger } from '../utils/logger';
-import { MediaRequestError } from './bookmarkMediaService';
+import { MediaRequestError, inlineImageRefs, storeInlineImages } from './bookmarkMediaService';
 import { reindexBookmarkAndReferencersSafely } from './searchIndexService';
 
 const MAX_LONG_TEXT = 400_000;
@@ -70,7 +70,10 @@ export interface MissingLongTextResult {
   threads: number;
   none: number;
   unavailable: number;
+  /** Bookmarks still to look up, plus bookmarks whose inline images are not stored yet. */
   remaining: number;
+  /** Images inside articles and threads that this run downloaded or could not download. */
+  inlineImages: { downloaded: number; failed: number };
   /** Set when the lookup service refused a request and the run stopped early. The caller waits before the next run. */
   stopped: 'throttled' | null;
   errors: Array<{ bookmarkId: string; error: string }>;
@@ -355,8 +358,43 @@ export async function fetchBookmarkLongText(bookmarkId: string, options?: { forc
       longTextResolvedAt: new Date(),
     },
   });
+  await storeInlineImagesSafely(bookmarkId, next?.longText ?? null);
   if (changed) await reindexBookmarkAndReferencersSafely(bookmarkId);
   return { longText: next?.longText ?? null, longTextSource: next?.longTextSource ?? null, unavailable: null };
+}
+
+/** Store a bookmark's inline images. A failure is logged and left for the next run, so the text itself is kept. */
+async function storeInlineImagesSafely(
+  bookmarkId: string,
+  longText: string | null
+): Promise<{ downloaded: number; failed: number }> {
+  try {
+    const stored = await storeInlineImages(bookmarkId, longText);
+    return { downloaded: stored.downloaded, failed: stored.failed };
+  } catch (error) {
+    logger.error('Failed to store inline images', { bookmarkId, error });
+    return { downloaded: 0, failed: 0 };
+  }
+}
+
+/** Bookmarks whose article or thread links an image that has no media row yet, or one still waiting to download. */
+async function bookmarksWithPendingInlineImages(): Promise<Array<{ id: string; longText: string }>> {
+  const candidates = await prisma.bookmark.findMany({
+    where: { source: 'x', deletedAt: null, longText: { contains: '![image](' } },
+    select: { id: true, longText: true, media: { select: { externalKey: true, status: true } } },
+    orderBy: [{ savedDirectly: 'desc' }, { createdAt: 'desc' }],
+  });
+  const pending: Array<{ id: string; longText: string }> = [];
+  for (const bookmark of candidates) {
+    if (!bookmark.longText) continue;
+    const statusByKey = new Map(bookmark.media.map((row) => [row.externalKey, row.status]));
+    const waiting = inlineImageRefs(bookmark.longText).some((ref) => {
+      const status = statusByKey.get(ref.externalKey);
+      return status == null || status === 'pending';
+    });
+    if (waiting) pending.push({ id: bookmark.id, longText: bookmark.longText });
+  }
+  return pending;
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -364,14 +402,16 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /**
  * Look up X bookmarks that have not been checked for an article or thread yet, saved posts first.
  * Lookups are spaced out. When the lookup service refuses a request, the run stops so the caller can wait.
+ * Then downloads images inside stored articles and threads that are not saved yet, for up to the same number of bookmarks.
  */
 export async function fetchMissingLongText(options?: { limit?: number }): Promise<MissingLongTextResult> {
   const where = { source: 'x', deletedAt: null, longTextResolvedAt: null };
+  const limit = options?.limit ?? DEFAULT_BATCH;
   const bookmarks = await prisma.bookmark.findMany({
     where,
     select: { id: true },
     orderBy: [{ savedDirectly: 'desc' }, { createdAt: 'desc' }],
-    take: options?.limit ?? DEFAULT_BATCH,
+    take: limit,
   });
 
   const result: MissingLongTextResult = {
@@ -381,6 +421,7 @@ export async function fetchMissingLongText(options?: { limit?: number }): Promis
     none: 0,
     unavailable: 0,
     remaining: 0,
+    inlineImages: { downloaded: 0, failed: 0 },
     stopped: null,
     errors: [],
   };
@@ -407,6 +448,13 @@ export async function fetchMissingLongText(options?: { limit?: number }): Promis
     }
   }
 
-  result.remaining = await prisma.bookmark.count({ where });
+  for (const bookmark of (await bookmarksWithPendingInlineImages()).slice(0, limit)) {
+    const stored = await storeInlineImagesSafely(bookmark.id, bookmark.longText);
+    result.inlineImages.downloaded += stored.downloaded;
+    result.inlineImages.failed += stored.failed;
+  }
+
+  result.remaining =
+    (await prisma.bookmark.count({ where })) + (await bookmarksWithPendingInlineImages()).length;
   return result;
 }

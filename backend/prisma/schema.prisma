@@ -82,6 +82,7 @@ model BookmarkMedia {
   position    Int
   kind        String // photo, gif, video
   externalKey String // stable id from the media URL, unique per bookmark
+  placement   String    @default("attached") // attached to the post, or inline in its article or thread
   remoteUrl   String?
   posterUrl   String?
   status      String    @default("pending") // pending, stored, failed

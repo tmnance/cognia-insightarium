@@ -21,6 +21,8 @@ export interface BookmarkMedia {
   id: string;
   kind: 'photo' | 'gif' | 'video';
   position: number;
+  /** attached to the post itself, or inline in its article or thread */
+  placement?: 'attached' | 'inline';
   status: 'pending' | 'stored' | 'failed';
   mimeType: string | null;
   byteSize: number | null;

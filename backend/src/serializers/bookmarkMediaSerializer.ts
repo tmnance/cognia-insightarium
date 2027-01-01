@@ -4,6 +4,8 @@ export type SerializedBookmarkMedia = {
   id: string;
   kind: 'photo' | 'gif' | 'video';
   position: number;
+  /** attached to the post itself, or inline in its article or thread */
+  placement: 'attached' | 'inline';
   status: 'pending' | 'stored' | 'failed';
   mimeType: string | null;
   byteSize: number | null;
@@ -54,6 +56,7 @@ export function serializeBookmarkMedia(media: BookmarkMedia): SerializedBookmark
     id: media.id,
     kind: mediaKind(media.kind),
     position: media.position,
+    placement: media.placement === 'inline' ? 'inline' : 'attached',
     status,
     mimeType: media.mimeType,
     byteSize: media.byteSize,
@@ -65,6 +68,36 @@ export function serializeBookmarkMedia(media: BookmarkMedia): SerializedBookmark
     text: media.text,
     textSource: textSource(media.textSource),
   };
+}
+
+const IMAGE_LINK = /!\[image\]\((https:\/\/[^)\s]+)\)/g;
+
+function imageIdFromLink(url: string): string | null {
+  return url.match(/^https:\/\/pbs\.twimg\.com\/media\/([^./?]+)/)?.[1] ?? null;
+}
+
+/**
+ * An article or thread with the reading of each image placed right after the image's link, as a quoted block.
+ * The stored text keeps only the links, so a reading saved later shows up without rewriting the text.
+ */
+export function longTextWithImageReadings(longText: string | null, media: BookmarkMedia[]): string | null {
+  if (!longText) return longText;
+  const readings = new Map<string, string>();
+  for (const item of media) {
+    const text = item.text?.trim();
+    if (item.kind === 'photo' && text) readings.set(item.externalKey, text);
+  }
+  if (readings.size === 0) return longText;
+  return longText.replace(IMAGE_LINK, (link: string, url: string) => {
+    const id = imageIdFromLink(url);
+    const reading = id ? readings.get(`photo:${id}`) : undefined;
+    if (!reading) return link;
+    const quoted = reading
+      .split('\n')
+      .map((line) => (line ? `> ${line}` : '>'))
+      .join('\n');
+    return `${link}\n\n> **Image reading:**\n>\n${quoted}`;
+  });
 }
 
 export function serializeBookmarkReference(
@@ -81,7 +114,7 @@ export function serializeBookmarkReference(
       externalId: bookmark.externalId,
       url: bookmark.url,
       content: bookmark.content,
-      longText: bookmark.longText,
+      longText: longTextWithImageReadings(bookmark.longText, bookmark.media),
       longTextSource:
         bookmark.longTextSource === 'article' || bookmark.longTextSource === 'thread' ? bookmark.longTextSource : null,
       author: bookmark.author,

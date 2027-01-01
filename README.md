@@ -267,6 +267,8 @@ node .cursor/skills/catch-up-library/scripts/catch-up.mjs long-text
 
 For each X bookmark not checked yet, this looks the post up through the public FxTwitter API (the same service the media fetch uses) and stores the full article, or every post of the thread by the same author, as Markdown in the bookmark's `longText`. `longTextSource` says which it is: `article` or `thread`. The caption in `content` is left as the sync wrote it. Search covers the long text, and the dashboard shows it under "Show full article" or "Show full thread".
 
+Images inside an article or thread are downloaded in the same run and kept as media items with `placement: "inline"`, apart from the photos attached to the post itself. They are read like any other stored photo (the "Read images" button, or the catch-up skill's `pending-reads` step). Once an image has a reading, the API returns `longText` with the reading as a quoted block right after the image's link, and search covers it.
+
 Lookups are two seconds apart, so a large library takes a while. If the service starts refusing requests, the run waits two minutes and tries again, up to three times, then stops with `stopped: "throttled"`. Wait a while and run it again. Replies by other people are not part of a thread and are not captured.
 
 ### Video transcripts

@@ -246,13 +246,24 @@ async function cmdFetch() {
 }
 
 /**
- * Look up full articles and threads in small batches until none are left.
+ * Look up full articles and threads in small batches until none are left, and download the images inside them.
  * When the lookup service refuses requests, waits and tries again a few times, then stops.
  * Also stops when a batch makes no progress.
  */
 async function cmdLongText(args) {
   const limit = Number.isFinite(args.limit) && args.limit > 0 ? Math.min(args.limit, 500) : LONG_TEXT_BATCH;
-  const total = { examined: 0, articles: 0, threads: 0, none: 0, unavailable: 0, remaining: 0, stopped: null, errors: [] };
+  const total = {
+    examined: 0,
+    articles: 0,
+    threads: 0,
+    none: 0,
+    unavailable: 0,
+    inlineImagesDownloaded: 0,
+    inlineImagesFailed: 0,
+    remaining: 0,
+    stopped: null,
+    errors: [],
+  };
   let previousRemaining = Infinity;
   let refusals = 0;
   for (;;) {
@@ -262,10 +273,12 @@ async function cmdLongText(args) {
       timeoutMs: FETCH_TIMEOUT_MS,
     });
     for (const key of ['examined', 'articles', 'threads', 'none', 'unavailable']) total[key] += batch[key] ?? 0;
+    total.inlineImagesDownloaded += batch.inlineImages?.downloaded ?? 0;
+    total.inlineImagesFailed += batch.inlineImages?.failed ?? 0;
     total.errors.push(...(batch.errors ?? []));
     total.remaining = batch.remaining ?? 0;
     total.stopped = batch.stopped ?? null;
-    console.error(`long-text: ${total.examined} examined, ${total.articles} articles, ${total.threads} threads, ${total.remaining} remaining`);
+    console.error(`long-text: ${total.examined} examined, ${total.articles} articles, ${total.threads} threads, ${total.inlineImagesDownloaded} inline images, ${total.remaining} remaining`);
     if (total.remaining === 0) break;
     if (total.stopped) {
       refusals += 1;

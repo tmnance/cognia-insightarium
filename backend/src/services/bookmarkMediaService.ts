@@ -452,9 +452,9 @@ async function fileExists(storagePath: string): Promise<boolean> {
   }
 }
 
-/** Drop media the status lookup did not confirm, including URL-less placeholders. */
+/** Drop attached media the status lookup did not confirm, including URL-less placeholders. Inline images stay. */
 async function dropUnconfirmedMedia(bookmarkId: string, keepKeys: Set<string>): Promise<void> {
-  const existing = await prisma.bookmarkMedia.findMany({ where: { bookmarkId } });
+  const existing = await prisma.bookmarkMedia.findMany({ where: { bookmarkId, placement: 'attached' } });
   for (const row of existing) {
     if (keepKeys.has(row.externalKey)) continue;
     if (row.storagePath) await removeStoredFile(row.storagePath);
@@ -494,6 +494,7 @@ async function upsertNormalized(bookmarkId: string, items: NormalizedMedia[]): P
       where: { id: existing.id },
       data: {
         position: item.position,
+        placement: 'attached',
         kind: item.kind,
         remoteUrl: item.remoteUrl ?? existing.remoteUrl,
         posterUrl: item.posterUrl ?? existing.posterUrl,
@@ -692,6 +693,79 @@ async function downloadOne(media: BookmarkMedia, candidateUrls?: string[]): Prom
     }
   }
   return markFailed(media.id, lastError);
+}
+
+const INLINE_IMAGE_LINK = /!\[image\]\((https:\/\/[^)\s]+)\)/g;
+const INLINE_POSITION_START = 1000;
+
+/** The stored key of each image linked inside an article or thread, in reading order, with its normalized URL. */
+export function inlineImageRefs(longText: string | null | undefined): Array<{ externalKey: string; remoteUrl: string }> {
+  if (!longText) return [];
+  const refs: Array<{ externalKey: string; remoteUrl: string }> = [];
+  const seen = new Set<string>();
+  for (const match of longText.matchAll(INLINE_IMAGE_LINK)) {
+    let remoteUrl: string;
+    try {
+      remoteUrl = normalizeMediaUrl(match[1], 'photo');
+    } catch {
+      continue;
+    }
+    const externalKey = buildExternalKey('photo', remoteUrl, null, refs.length);
+    if (seen.has(externalKey)) continue;
+    seen.add(externalKey);
+    refs.push({ externalKey, remoteUrl });
+  }
+  return refs;
+}
+
+/**
+ * Store the images linked inside a bookmark's article or thread as inline media, and download the ones not yet saved.
+ * An image the post also has attached keeps its attached row. Inline rows the text no longer links are removed.
+ */
+export async function storeInlineImages(
+  bookmarkId: string,
+  longText: string | null | undefined
+): Promise<{ found: number; downloaded: number; failed: number }> {
+  const refs = inlineImageRefs(longText);
+  const existing = await prisma.bookmarkMedia.findMany({ where: { bookmarkId } });
+  const byKey = new Map(existing.map((row) => [row.externalKey, row]));
+  const keep = new Set(refs.map((ref) => ref.externalKey));
+
+  for (const row of existing) {
+    if (row.placement !== 'inline' || keep.has(row.externalKey)) continue;
+    if (row.storagePath) await removeStoredFile(row.storagePath);
+    await prisma.bookmarkMedia.delete({ where: { id: row.id } });
+  }
+
+  let downloaded = 0;
+  let failed = 0;
+  for (const [index, ref] of refs.entries()) {
+    let row = byKey.get(ref.externalKey);
+    if (!row) {
+      row = await prisma.bookmarkMedia.create({
+        data: {
+          bookmarkId,
+          position: INLINE_POSITION_START + index,
+          placement: 'inline',
+          kind: 'photo',
+          externalKey: ref.externalKey,
+          remoteUrl: ref.remoteUrl,
+          status: 'pending',
+        },
+      });
+    } else if (row.placement === 'inline' && row.position !== INLINE_POSITION_START + index) {
+      row = await prisma.bookmarkMedia.update({
+        where: { id: row.id },
+        data: { position: INLINE_POSITION_START + index },
+      });
+    }
+    const stored = row.status === 'stored' && row.storagePath != null && (await fileExists(row.storagePath));
+    if (stored) continue;
+    const next = await downloadOne(row);
+    if (next.status === 'stored') downloaded += 1;
+    else failed += 1;
+  }
+  return { found: refs.length, downloaded, failed };
 }
 
 /** WebVTT cues as paragraphs. Rolling captions that extend the previous line replace it. */
@@ -965,9 +1039,13 @@ export async function fetchBookmarkMedia(
 
   const followReferences = options?.followReferences !== false;
   let rows = bookmark.media;
-  const needsSmallerVideo = rows.some((row) => row.kind === 'video' && row.error?.includes('250MB'));
+  const attached = rows.filter((row) => row.placement !== 'inline');
+  const needsSmallerVideo = attached.some((row) => row.kind === 'video' && row.error?.includes('250MB'));
   const needsResolve =
-    options?.force === true || rows.length === 0 || rows.some((row) => row.remoteUrl == null) || needsSmallerVideo;
+    options?.force === true ||
+    attached.length === 0 ||
+    attached.some((row) => row.remoteUrl == null) ||
+    needsSmallerVideo;
   const needsStatus = needsResolve || (followReferences && bookmark.referencesResolvedAt == null);
   const candidatesByKey = new Map<string, string[]>();
   const subtitlesByKey = new Map<string, string[]>();
@@ -1064,7 +1142,7 @@ export async function fetchMissingXMedia(): Promise<MissingMediaFetchResult> {
       savedDirectly: true,
       OR: [
         { referencesResolvedAt: null },
-        { mediaResolvedAt: null, media: { none: {} } },
+        { mediaResolvedAt: null, media: { none: { placement: 'attached' } } },
         { media: { some: { status: { not: 'stored' } } } },
       ],
     },

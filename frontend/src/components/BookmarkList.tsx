@@ -49,6 +49,11 @@ interface BookmarkItemProps {
   getFullDate: (dateString: string) => string;
 }
 
+/** Media attached to the post itself. Images inside its article or thread are shown with that text. */
+function attachedMedia(media: BookmarkMedia[]): BookmarkMedia[] {
+  return media.filter((item) => item.placement !== 'inline');
+}
+
 function mediaSummary(media: BookmarkMedia[]): string {
   const counts = { photo: 0, gif: 0, video: 0 };
   for (const item of media) counts[item.kind] += 1;
@@ -187,6 +192,7 @@ function ReferencedPost({
   const [media, setMedia] = useState(post.media);
   const [isReading, setIsReading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const attached = attachedMedia(media);
   const needsRead = media.some((item) => item.kind === 'photo' && item.status === 'stored' && !item.text);
 
   useEffect(() => {
@@ -229,9 +235,9 @@ function ReferencedPost({
           {post.url}
         </a>
       )}
-      {media.length > 0 && (
+      {attached.length > 0 && (
         <div className="mt-2 flex flex-wrap items-start gap-2">
-          {media.map((item) => (
+          {attached.map((item) => (
             <MediaPreview key={item.id} item={item} />
           ))}
         </div>
@@ -484,7 +490,8 @@ function BookmarkItem({
     }
   };
 
-  const needsMediaFetch = bookmark.source === 'x' && (media.length === 0 || media.some((item) => item.status !== 'stored'));
+  const attached = attachedMedia(media);
+  const needsMediaFetch = bookmark.source === 'x' && (attached.length === 0 || media.some((item) => item.status !== 'stored'));
   const needsImageRead = media.some((item) => item.kind === 'photo' && item.status === 'stored' && !item.text);
 
   const displayDate = bookmark.sourceCreatedAt || bookmark.createdAt;
@@ -509,8 +516,8 @@ function BookmarkItem({
           <span className="text-xs text-gray-600 font-medium" title={getFullDate(displayDate)}>
             {displayDateLabel}: {formatDate(displayDate)}
           </span>
-          {media.length > 0 && (
-            <span className="text-xs text-gray-600 font-medium">{mediaSummary(media)}</span>
+          {attached.length > 0 && (
+            <span className="text-xs text-gray-600 font-medium">{mediaSummary(attached)}</span>
           )}
           {((bookmark.sourceCreatedAt && bookmark.createdAt) ||
             (bookmark.lastIngestedAt && bookmark.lastIngestedAt !== bookmark.createdAt)) && (
@@ -607,11 +614,11 @@ function BookmarkItem({
         </div>
       )}
 
-      {(media.length > 0 || needsMediaFetch || needsImageRead) && (
+      {(attached.length > 0 || needsMediaFetch || needsImageRead) && (
         <div className="mt-3 space-y-2">
-          {media.length > 0 && (
+          {attached.length > 0 && (
             <div className="flex flex-wrap gap-2 items-start">
-              {media.map((item) => (
+              {attached.map((item) => (
                 <MediaPreview key={item.id} item={item} />
               ))}
             </div>

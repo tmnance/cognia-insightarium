@@ -36,10 +36,10 @@ This session does one LLM step at a time, so transcription and tagging do not ru
 1. Run `status`
 2. Start `fetch` and leave it running
 3. While fetch is in flight, run `pending-reads --skip-pending-fetch --scope untagged` and transcribe those photos
-4. After fetch finishes, run `pending-reads --scope untagged` and transcribe anything newly stored
-5. Tag ready untagged bookmarks in batches of 20
-6. Run `pending-reads --scope tagged` and transcribe leftover photos on already tagged bookmarks
-7. Run `long-text` to store the full text of X articles and threads (see below)
+4. After fetch finishes, run `long-text` to store the full text of X articles and threads and download the images inside them (see below)
+5. Run `pending-reads --scope untagged` and transcribe anything newly stored, including images from articles and threads
+6. Tag ready untagged bookmarks in batches of 20
+7. Run `pending-reads --scope tagged` and transcribe leftover photos on already tagged bookmarks
 8. Run `npm run media:transcribe` from `backend/` to transcribe the speech in stored videos (see below)
 9. Run `status` again and report the counts
 
@@ -48,6 +48,8 @@ Do not tag a bookmark while it still needs a media fetch, or while it or a quote
 ## Long text
 
 `long-text` looks up each X bookmark that has not been checked yet and stores the full article, or the whole thread, in the bookmark's `longText` (`longTextSource` is `article` or `thread`). It does not call an LLM. Lookups are about two seconds apart, so a large backlog takes a while. It prints progress and can be run again at any time: bookmarks already checked are skipped. When the lookup service refuses requests, it waits two minutes and tries again, up to three times. If the result still has `stopped: "throttled"`, wait a while and run it again.
+
+Images inside an article or thread are downloaded in the same run and stored as media items with `placement: "inline"`, on the saved post and on quoted or linked posts alike. `pending-reads` lists them with the other unread photos, so run it after `long-text`. Once an image has a reading, the API returns `longText` with that reading as a quoted block right after the image's link.
 
 ## Transcribe videos
 

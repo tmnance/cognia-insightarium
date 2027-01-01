@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { serializeBookmarkMedia, serializeBookmarkReference } from './bookmarkMediaSerializer';
+import { longTextWithImageReadings, serializeBookmarkMedia, serializeBookmarkReference } from './bookmarkMediaSerializer';
 import type { MatchKind } from '../services/searchService';
 
 export const bookmarkListInclude = {
@@ -35,6 +35,7 @@ export function serializeBookmark(bookmark: BookmarkListRecord, match?: SearchMa
   void searchDirty;
   return {
     ...rest,
+    longText: longTextWithImageReadings(bookmark.longText, bookmark.media),
     tags: bookmark.tags.map((bt) => ({
       ...bt.tag,
       autoTagged: bt.autoTagged,
